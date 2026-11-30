@@ -32,6 +32,13 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     _route();
   }
 
+  /// Optional debug/demo auto-login (never set in release store builds):
+  /// `--dart-define=FOODPOS_AUTO_ORG=<code> --dart-define=FOODPOS_AUTO_PIN=<pin>`
+  static const _autoOrg =
+      String.fromEnvironment('FOODPOS_AUTO_ORG', defaultValue: '');
+  static const _autoPin =
+      String.fromEnvironment('FOODPOS_AUTO_PIN', defaultValue: '');
+
   /// Waits for boot (tenant/session restore) while keeping the brand visible
   /// briefly, then lands where the state dictates: org setup for unbound
   /// terminals, straight to the role home for still-signed-in staff
@@ -55,6 +62,34 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     }
     if (provider.pendingRestore) await provider.pendingRestoreDone;
     if (!mounted) return;
+
+    // Debug auto-login for simulator / CI (dart-defines only).
+    if (_autoOrg.isNotEmpty && provider.currentStaff == null) {
+      try {
+        if (provider.needsOrgSetup) {
+          await provider.bootstrapOrg(_autoOrg);
+        }
+        if (_autoPin.isNotEmpty) {
+          final roster = provider.currentOutletStaff.isNotEmpty
+              ? provider.currentOutletStaff
+              : provider.staffList;
+          final staff = roster.cast<Staff?>().firstWhere(
+                (s) => s!.name.toLowerCase().contains('owner'),
+                orElse: () => roster.isNotEmpty ? roster.first : null,
+              );
+          if (staff != null) {
+            final ok = await provider.loginStaffById(staff.id, _autoPin);
+            if (ok) {
+              provider.goToHome();
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('Auto-login failed: $e');
+      }
+      if (!mounted) return;
+    }
+
     Widget next;
     if (provider.needsOrgSetup) {
       next = const OrgSetupScreen();

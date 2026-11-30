@@ -92,6 +92,13 @@ void main() {
     await tester.tap(find.text('Add More'));
     await tester.pumpAndSettle();
     expect(addMoreTaps, 1);
+
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(addMoreTaps, 2, reason: 'Close matches Add More — stay on order');
+    expect(find.text('KOT Sent to Kitchen!'), findsNothing);
   });
 }
 
