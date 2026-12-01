@@ -373,7 +373,7 @@
 .h-phone.is-cta-back { width: 210px; transform: translateX(-120px) rotate(-10deg); bottom: -60px; }
 
 /* ---------- contact ---------- */
-.h-contact { display: grid; grid-template-columns: 340px 1fr; gap: 24px; }
+.h-contact { display: grid; grid-template-columns: 420px 1fr; gap: 24px; }
 .h-contact-info {
   display: grid;
   gap: 12px;
@@ -394,7 +394,8 @@
 }
 .h-contact-item span:last-child { display: flex; flex-direction: column; min-width: 0; }
 .h-contact-item strong { font-size: 0.95rem; }
-.h-contact-item small { color: var(--h-muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+.h-contact-item small { color: var(--h-muted); font-size: 0.8rem; overflow-wrap: anywhere; white-space: nowrap; }
+@media (max-width: 480px) { .h-contact-item small { white-space: normal; } }
 .h-form {
   padding: 28px;
   border: 1px solid var(--h-line);

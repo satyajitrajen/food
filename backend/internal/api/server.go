@@ -127,6 +127,7 @@ func (s *Server) Routes() http.Handler {
 		r.Post("/orgs/{id}/suspend", s.handleAdminSuspend)
 		r.Post("/orgs/{id}/cancel", s.handleAdminCancel)
 		r.Post("/orgs/{id}/checkout", s.handleAdminCheckout)
+		r.Post("/orgs/{id}/notify", s.handleAdminNotify)
 		r.Get("/invoices/{id}/pdf", s.handleAdminInvoicePDF)
 		r.Get("/leads", s.handleAdminListLeads)
 		r.Get("/stats", s.handleAdminStats)

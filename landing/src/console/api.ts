@@ -244,6 +244,8 @@ export const api = {
     request(`/api/v1/admin/orgs/${id}/suspend`, { method: 'POST', body: { notes }, token: sessionToken() }),
   adminCancel: (id: string, notes?: string) =>
     request(`/api/v1/admin/orgs/${id}/cancel`, { method: 'POST', body: { notes }, token: sessionToken() }),
+  adminNotify: (id: string, title: string, body: string) =>
+    request(`/api/v1/admin/orgs/${id}/notify`, { method: 'POST', body: { title, body }, token: sessionToken() }),
   adminStats: () => request('/api/v1/admin/stats', { token: sessionToken() }),
 };
 

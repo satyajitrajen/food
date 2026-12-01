@@ -989,7 +989,8 @@ const OrgDetailDialog: React.FC<{ detail: Record<string, any>; busy: boolean; ac
   const org = detail.org ?? {};
   const sub = detail.subscription ?? {};
   const invoices: any[] = detail.invoices ?? [];
-  const [mode, setMode] = useState<'activate' | 'extend' | null>(null);
+  const [mode, setMode] = useState<'activate' | 'extend' | 'notify' | null>(null);
+  const [note, setNote] = useState({ title: '', body: '' });
   const [form, setForm] = useState({ method: 'bank', period_days: '', amount_rupees: '', reference: '', notes: '' });
   const [formError, setFormError] = useState('');
 
@@ -1020,6 +1021,21 @@ const OrgDetailDialog: React.FC<{ detail: Record<string, any>; busy: boolean; ac
   const extend = (e: React.FormEvent) => {
     e.preventDefault();
     act(() => api.adminExtend(org.id, Number(form.period_days) || 30, form.notes || undefined), 'Subscription extended');
+  };
+
+  const notify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = note.title.trim(), body = note.body.trim();
+    if (!title || !body) return;
+    if (await confirm({
+      title: `Send notification to ${org.name}?`,
+      message: `Every phone signed in to ${org.name} gets: "${title}: ${body}"`,
+      confirmLabel: 'Send',
+    })) act(async () => {
+      await api.adminNotify(org.id, title, body);
+      setNote({ title: '', body: '' });
+      setMode(null);
+    }, 'Notification sent');
   };
 
   const suspend = async () => {
@@ -1119,6 +1135,24 @@ const OrgDetailDialog: React.FC<{ detail: Record<string, any>; busy: boolean; ac
           </button>
         </form>
       )}
+      {mode === 'notify' && (
+        <form className="console-form" style={{ marginBottom: 14 }} onSubmit={notify}>
+          <div className="console-field">
+            <label htmlFor="ntf-title">Notification title</label>
+            <input id="ntf-title" className="console-input" maxLength={65} required placeholder="e.g. Your trial ends today"
+              value={note.title} onChange={(e) => setNote((n) => ({ ...n, title: e.target.value }))} />
+          </div>
+          <div className="console-field">
+            <label htmlFor="ntf-body">Message</label>
+            <textarea id="ntf-body" className="console-input" rows={3} maxLength={240} required aria-describedby="ntf-hint"
+              value={note.body} onChange={(e) => setNote((n) => ({ ...n, body: e.target.value }))} />
+            <span id="ntf-hint" className="console-help">Goes to every phone signed in to this shop's app. {note.body.length}/240</span>
+          </div>
+          <button className="console-btn console-btn-primary" disabled={busy || !note.title.trim() || !note.body.trim()}>
+            Send notification
+          </button>
+        </form>
+      )}
       <div className="console-row">
         <button type="button" className="console-btn console-btn-primary" aria-expanded={mode === 'activate'}
           onClick={() => setMode(mode === 'activate' ? null : 'activate')}>
@@ -1127,6 +1161,10 @@ const OrgDetailDialog: React.FC<{ detail: Record<string, any>; busy: boolean; ac
         <button type="button" className="console-btn console-btn-ghost" aria-expanded={mode === 'extend'}
           onClick={() => setMode(mode === 'extend' ? null : 'extend')}>
           {mode === 'extend' ? 'Close extend form' : 'Extend'}
+        </button>
+        <button type="button" className="console-btn console-btn-ghost" aria-expanded={mode === 'notify'}
+          onClick={() => setMode(mode === 'notify' ? null : 'notify')}>
+          {mode === 'notify' ? 'Close notification form' : 'Send notification'}
         </button>
         <button type="button" className="console-btn console-btn-danger" disabled={busy} onClick={suspend}>
           Suspend
