@@ -481,3 +481,17 @@
   transition: transform 0.2s;
 }
 .h-wa-float:hover { transform: scale(1.07); }
+
+/* ---------- hero CTA refresh ---------- */
+.h-nowrap { white-space: nowrap; }
+.h-hero-cta { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.h-btn.is-ghost { background: #fff; color: var(--h-green); box-shadow: inset 0 0 0 1.5px var(--h-green); }
+.h-btn.is-ghost:hover { background: var(--h-green); color: #fff; }
+.h-hero-note {
+  display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 18px;
+  margin: 0 0 26px; padding: 0; list-style: none;
+  color: var(--h-muted); font-size: 0.9rem;
+}
+.h-hero-note li { display: inline-flex; align-items: center; gap: 6px; }
+.h-hero-note svg { color: var(--h-green); }
+@media (max-width: 520px) { .h-nowrap { white-space: normal; } .h-hero-cta .h-btn { flex: 1 1 100%; justify-content: center; } }

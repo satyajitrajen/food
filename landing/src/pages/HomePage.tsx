@@ -16,6 +16,8 @@ import {
   Usb,
   WifiOff,
   Check,
+  ReceiptText,
+  Wallet,
 } from 'lucide-react';
 import { useRouter } from '../router';
 import { PLAN, REGISTER_PATH } from '../data/plan';
@@ -106,6 +108,11 @@ const BENEFITS_LEFT = [
     title: 'KOTs & Kitchen Display',
     text: 'Send kitchen tickets with one tap. The kitchen screen shows every order, and cooks mark it preparing and ready.',
   },
+  {
+    icon: ReceiptText,
+    title: 'GST-Ready Invoices',
+    text: 'Every bill carries your GSTIN with CGST and SGST worked out, on 58mm or 80mm paper or as a PDF.',
+  },
 ];
 
 const BENEFITS_RIGHT = [
@@ -118,6 +125,11 @@ const BENEFITS_RIGHT = [
     icon: Package,
     title: 'Inventory & Suppliers',
     text: 'Track raw materials with minimum stock levels, record purchases, and keep a ledger of supplier payments.',
+  },
+  {
+    icon: Wallet,
+    title: 'UPI, Split & WhatsApp Bills',
+    text: 'Collect by cash, UPI QR or card, split a bill between guests, and send the receipt to the customer on WhatsApp.',
   },
 ];
 
@@ -173,19 +185,25 @@ const Hero: React.FC<{ onOpenDemo: () => void }> = ({ onOpenDemo }) => {
   return (
     <section className="h-hero" id="home">
       <div className="h-container h-hero-copy">
-        <h1>All-in-one Restaurant Billing App</h1>
+        <h1>
+          Restaurant Billing <span className="h-nowrap">That Never Stops</span>
+        </h1>
         <p>
           Take orders, send KOTs to the kitchen, bill in seconds and see today&apos;s sales, on your phone,
           tablet or browser. Even when the internet is down.
         </p>
-        <StoreButtons />
-        <div className="h-hero-links">
-          <button type="button" onClick={() => navigate(REGISTER_PATH)}>
-            Start {PLAN.trialDays}-day free trial <ArrowRight size={15} aria-hidden="true" />
+        <div className="h-hero-cta">
+          <button type="button" className="h-btn" onClick={() => navigate(REGISTER_PATH)}>
+            Start {PLAN.trialDays}-day free trial <ArrowRight size={16} aria-hidden="true" />
           </button>
-          <span aria-hidden="true">·</span>
-          <button type="button" onClick={onOpenDemo}>Book a demo</button>
+          <button type="button" className="h-btn is-ghost" onClick={onOpenDemo}>Book a demo</button>
         </div>
+        <ul className="h-hero-note" aria-label="Plan summary">
+          <li><Check size={15} aria-hidden="true" /> {PLAN.priceLabel}/{PLAN.period}</li>
+          <li><Check size={15} aria-hidden="true" /> Up to {PLAN.maxOutlets} outlets</li>
+          <li><Check size={15} aria-hidden="true" /> No card needed</li>
+        </ul>
+        <StoreButtons />
       </div>
 
       <div className="h-hero-stage">
@@ -257,7 +275,7 @@ const Steps: React.FC = () => (
           <li className={`h-step ${i % 2 ? 'is-flipped' : ''}`} key={s.title}>
             <div className="h-step-copy">
               <span className="h-step-num">{String(i + 1).padStart(2, '0')}</span>
-              <h3>{i + 1}. {s.title}</h3>
+              <h3>{s.title}</h3>
               <p>{s.text}</p>
               <ul>
                 {s.points.map((p) => (
