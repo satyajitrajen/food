@@ -179,6 +179,23 @@ func TestValidatePaymentSplitTender(t *testing.T) {
 	if err == nil {
 		t.Fatal("split under total must be rejected")
 	}
+	for _, req := range []models.PaymentReq{
+		{Method: "split", Splits: []models.PaymentSplit{{Method: "upi", Paise: 9999}}},
+		{Method: "credit", Splits: []models.PaymentSplit{{Method: "upi", Paise: 10000}}},
+		{Method: "split", Splits: []models.PaymentSplit{{Method: "upi", Paise: 1 << 62}}},
+	} {
+		if err := ValidatePayment(o, req); err == nil {
+			t.Errorf("expected payment to be rejected: %+v", req)
+		}
+	}
+	plan, err := PlanPayment(o, models.PaymentReq{Method: "split", Splits: []models.PaymentSplit{
+		{Method: "cash", Paise: 2000},
+		{Method: "upi", Paise: 8000},
+		{Method: "cash", Paise: 3000},
+	}})
+	if err != nil || plan.Change != 3000 || plan.Legs[0].Paise+plan.Legs[2].Paise != 2000 {
+		t.Fatalf("net split plan = %+v, %v", plan, err)
+	}
 }
 
 func TestComputeChange(t *testing.T) {
@@ -207,25 +224,5 @@ func TestValidateRefund(t *testing.T) {
 	cancelled := &models.Order{GrandTotalPaise: 10000, PaidPaise: 10000, Status: "cancelled"}
 	if err := ValidateRefund(cancelled, models.RefundReq{AmountPaise: 100}); err == nil {
 		t.Fatal("double refund of cancelled order must be rejected")
-	}
-}
-
-func TestRefundIsCash(t *testing.T) {
-	cash := "cash"
-	upi := "upi"
-	cases := []struct {
-		order *string
-		mode  string
-		want  bool
-	}{
-		{&cash, "original", true},
-		{&upi, "original", false},
-		{&upi, "cash", true},  // refund issued in cash leaves the drawer
-		{&cash, "upi", false}, // refund issued digitally doesn't
-	}
-	for i, c := range cases {
-		if got := RefundIsCash(c.order, c.mode); got != c.want {
-			t.Fatalf("case %d: got %v want %v", i, got, c.want)
-		}
 	}
 }

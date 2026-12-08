@@ -81,16 +81,17 @@ func (s *Server) handleRegisterOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := s.Auth.IssueOwnerToken(res.Account.ID, res.Account.Name, res.Account.Role, res.Org.ID)
-	if err != nil {
-		httpx.ErrorJSON(w, r, err)
-		return
-	}
-	refresh, hash := auth.NewRefreshToken()
-	if err := s.Store.CreateSession(r.Context(), auth.ScopeOwner, res.Account.ID, hash,
-		time.Now().Add(ownerSessionTTL)); err != nil {
-		httpx.ErrorJSON(w, r, err)
-		return
+	// The tenant is already committed. A session failure must not prompt a
+	// second registration; the owner can sign in to the console separately.
+	var token, refresh, tokenType string
+	var expiresAt time.Time
+	if access, err := s.Auth.IssueOwnerToken(res.Account.ID, res.Account.Name, res.Account.Role, res.Org.ID); err == nil {
+		raw, hash := auth.NewRefreshToken()
+		if err := s.Store.CreateSession(r.Context(), auth.ScopeOwner, res.Account.ID, hash,
+			time.Now().Add(ownerSessionTTL)); err == nil {
+			token, refresh, tokenType = access, raw, "Bearer"
+			expiresAt = time.Now().Add(auth.AccessTTL)
+		}
 	}
 
 	// Welcome e-mail (with verification link) when SMTP is configured.
@@ -113,9 +114,10 @@ func (s *Server) handleRegisterOrg(w http.ResponseWriter, r *http.Request) {
 		Email: req.Email, Phone: phone,
 		Detail: "Free trial sign-up\nOutlet: " + req.OutletName + "\nPlan: " + req.PlanCode,
 	})
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusCreated, models.RegisterOrgResp{
-		Token: token, RefreshToken: refresh, TokenType: "Bearer",
-		ExpiresAt:    time.Now().Add(auth.AccessTTL),
+		Token: token, RefreshToken: refresh, TokenType: tokenType,
+		ExpiresAt:    expiresAt,
 		Org:          res.Org,
 		Outlet:       res.Outlet,
 		OrgCode:      res.OrgCode,
@@ -287,7 +289,7 @@ func (s *Server) handleSaaSMe(w http.ResponseWriter, r *http.Request) {
 		sub = nil
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"account": acc, "org": org, "subscription": sub,
+		"account": acc.Account, "org": org, "subscription": sub,
 	})
 }
 

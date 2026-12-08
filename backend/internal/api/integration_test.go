@@ -298,6 +298,7 @@ func TestFullOrderLifecycle(t *testing.T) {
 
 	// Close shift with counted cash and check the Z-report
 	code, body = e.do(t, "POST", "/api/v1/shifts/current/close?outlet_id=out-01", map[string]any{
+		"shift_id":      shift["id"],
 		"counted_paise": 583300, // 500000 + 90300 - 10000 - 700(?) → counted minus
 	}, true)
 	if code != 200 {

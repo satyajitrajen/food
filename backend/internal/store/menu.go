@@ -76,6 +76,11 @@ func (s *Store) GetMenuItem(ctx context.Context, id string) (*models.MenuItem, e
 	return getMenuItemQ(ctx, s.DB, id)
 }
 
+// MenuItemInTx lets draft promotion read the catalog after locking the item.
+func MenuItemInTx(ctx context.Context, tx *sql.Tx, id string) (*models.MenuItem, error) {
+	return getMenuItemQ(ctx, tx, id)
+}
+
 func getMenuItemQ(ctx context.Context, q Querier, id string) (*models.MenuItem, error) {
 	m, err := scanMenuItem(q.QueryRowContext(ctx, `SELECT `+menuItemCols+`
 		FROM menu_items mi LEFT JOIN menu_categories mc ON mc.id = mi.category_id WHERE mi.id = ?`, id))
@@ -319,12 +324,14 @@ func (s *Store) PatchMenuItem(ctx context.Context, id string, req models.MenuIte
 	}
 	var out *models.MenuItem
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
-		var exists int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM menu_items WHERE id = ? AND is_deleted = 0`, id).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
+		// Serialize option-only edits with drafts reading the parent + children.
+		var lockedID string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM menu_items WHERE id = ? AND is_deleted = 0 FOR NO KEY UPDATE`, id).Scan(&lockedID)
+		if err == sql.ErrNoRows {
 			return httpx.ErrNotFound
+		}
+		if err != nil {
+			return err
 		}
 		if len(sets) > 0 {
 			a := append(append([]any{}, args...), id)
@@ -342,7 +349,6 @@ func (s *Store) PatchMenuItem(ctx context.Context, id string, req models.MenuIte
 				return err
 			}
 		}
-		var err error
 		out, err = getMenuItemQ(ctx, tx, id)
 		return err
 	})

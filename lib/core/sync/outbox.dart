@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'order_intent.dart';
+
 /// A queued write operation. `id` doubles as the Idempotency-Key sent to the
 /// server so replays after crashes never double-apply.
 class OutboxOp {
@@ -39,6 +41,31 @@ class OutboxStore {
   static const _storageKey = 'foodpos.outbox.v1';
   static const _sessionKey = 'foodpos.session.v1';
   static const _idMapKey = 'foodpos.idmap.v1';
+  static const _intentPrefix = 'foodpos.order-intent.v1.';
+
+  Future<List<OrderIntent>> loadOrderIntents() async {
+    final prefs = await SharedPreferences.getInstance();
+    return [
+      for (final key in prefs.getKeys().where((k) => k.startsWith(_intentPrefix)))
+        OrderIntent.fromJson(
+          jsonDecode(prefs.getString(key)!) as Map<String, dynamic>,
+        ),
+    ];
+  }
+
+  Future<void> saveOrderIntent(OrderIntent intent) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setString('$_intentPrefix${intent.key}', jsonEncode(intent.toJson()))) {
+      throw StateError('Order intent could not be saved');
+    }
+  }
+
+  Future<void> removeOrderIntent(OrderIntent intent) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.remove('$_intentPrefix${intent.key}')) {
+      throw StateError('Order intent could not be cleared');
+    }
+  }
 
   Future<List<OutboxOp>> load() async {
     final prefs = await SharedPreferences.getInstance();

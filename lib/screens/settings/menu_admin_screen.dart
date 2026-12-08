@@ -20,6 +20,12 @@ import '../../widgets/empty_state.dart';
 class MenuAdminScreen extends StatelessWidget {
   const MenuAdminScreen({super.key});
 
+  /// Opens the same item form from the dashboard or an empty POS menu.
+  static Future<void> showAddItem(BuildContext context) async {
+    if (!context.read<PosProvider>().canManage) return;
+    await const MenuAdminScreen()._showEditDialog(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<PosProvider>();
@@ -34,7 +40,7 @@ class MenuAdminScreen extends StatelessWidget {
           IconButton(
             tooltip: 'Add Menu Item',
             icon: const Icon(Icons.add),
-            onPressed: canManage ? () => _showEditDialog(context) : null,
+            onPressed: canManage ? () => showAddItem(context) : null,
           ),
         ],
       ),
@@ -62,7 +68,7 @@ class MenuAdminScreen extends StatelessWidget {
                           ? 'Add your first dish with its category and price. It shows up in POS straight away.'
                           : 'Ask a manager to add menu items.',
                       actionLabel: canManage ? 'Add item' : null,
-                      onAction: canManage ? () => _showEditDialog(context) : null,
+                      onAction: canManage ? () => showAddItem(context) : null,
                     )
                   : ListView.builder(
                 padding: const EdgeInsets.all(12),

@@ -12,6 +12,7 @@ import '../../widgets/stat_kpi_card.dart';
 import '../running_orders/running_order_detail_screen.dart';
 import '../modals/offline_sync_dialog.dart';
 import '../../core/format.dart';
+import 'first_shift_guide.dart';
 
 class PosDashboardScreen extends StatelessWidget {
   const PosDashboardScreen({super.key});
@@ -124,6 +125,7 @@ class PosDashboardScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (provider.isAdmin) FirstShiftGuide(provider: provider),
             // KPI Grid (Sales, Orders, AOV, Expenses, Cash Drawer, Pending KOT)
             LayoutBuilder(
               builder: (context, constraints) {

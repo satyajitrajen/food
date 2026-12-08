@@ -97,22 +97,28 @@ func (s *Store) ListShifts(ctx context.Context, outletID string, limit int) ([]m
 
 func (s *Store) OpenShift(ctx context.Context, outletID, staffID, staffName string, req models.ShiftOpenReq) (*models.Shift, error) {
 	id := NewID("sh")
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO shifts (id, outlet_id, staff_id, staff_name, started_at,
-		opening_paise, opening_notes, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'open')`,
-		id, outletID, staffID, staffName, TimeStr(Now()), req.OpeningPaise, req.Notes)
+	var opened *models.Shift
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		opened, err = scanShift(tx.QueryRowContext(ctx, `INSERT INTO shifts (id, outlet_id, staff_id, staff_name, started_at,
+			opening_paise, opening_notes, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'open') RETURNING `+shiftCols,
+			id, outletID, staffID, staffName, TimeStr(Now()), req.OpeningPaise, req.Notes))
+		if err != nil {
+			return err
+		}
+		return saveDenominations(ctx, tx, id, "open", req.Denominations)
+	})
 	if err != nil {
 		return nil, err
 	}
-	if req.Denominations != nil {
-		if err := s.saveDenominations(ctx, id, "open", req.Denominations); err != nil {
-			return nil, err
-		}
-	}
-	return s.GetShift(ctx, id)
+	return opened, nil
 }
 
-func (s *Store) saveDenominations(ctx context.Context, shiftID, kind string, d *models.CashDenominations) error {
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO shift_denominations (shift_id, kind, d500, d200, d100, d50, d20, d10, coins_paise)
+func saveDenominations(ctx context.Context, tx *sql.Tx, shiftID, kind string, d *models.CashDenominations) error {
+	if d == nil {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO shift_denominations (shift_id, kind, d500, d200, d100, d50, d20, d10, coins_paise)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (shift_id, kind) DO UPDATE SET
 			d500 = EXCLUDED.d500, d200 = EXCLUDED.d200, d100 = EXCLUDED.d100,
@@ -121,21 +127,27 @@ func (s *Store) saveDenominations(ctx context.Context, shiftID, kind string, d *
 	return err
 }
 
-func (s *Store) CloseShift(ctx context.Context, shiftID string, req models.ShiftCloseReq) (*models.Shift, error) {
-	res, err := s.DB.ExecContext(ctx, `UPDATE shifts SET closed_at = ?, counted_paise = ?, closing_notes = ?, status = 'closed'
-		WHERE id = ? AND status = 'open'`, TimeStr(Now()), req.CountedPaise, req.Notes, shiftID)
+// CloseShift never resolves "current" from the outlet: the count belongs to
+// the shift on the cashier's form, even if a different shift has since opened.
+func (s *Store) CloseShift(ctx context.Context, outletID string, req models.ShiftCloseReq) (*models.Shift, error) {
+	var closed *models.Shift
+	err := s.withTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		closed, err = scanShift(tx.QueryRowContext(ctx, `UPDATE shifts SET closed_at = ?, counted_paise = ?, closing_notes = ?, status = 'closed'
+			WHERE id = ? AND outlet_id = ? AND status = 'open' RETURNING `+shiftCols,
+			TimeStr(Now()), req.CountedPaise, req.Notes, req.ShiftID, outletID))
+		if err == sql.ErrNoRows {
+			return httpx.NewError(409, "shift_changed", "This shift is no longer open here. Start a new count for the current shift.")
+		}
+		if err != nil {
+			return err
+		}
+		return saveDenominations(ctx, tx, req.ShiftID, "close", req.Denominations)
+	})
 	if err != nil {
 		return nil, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, httpx.NewError(409, "invalid_state", "Shift is not open")
-	}
-	if req.Denominations != nil {
-		if err := s.saveDenominations(ctx, shiftID, "close", req.Denominations); err != nil {
-			return nil, err
-		}
-	}
-	return s.GetShift(ctx, shiftID)
+	return closed, nil
 }
 
 // ---- Cash movements ----

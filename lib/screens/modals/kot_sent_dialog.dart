@@ -41,11 +41,8 @@ class KOTSentDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Live-lookup the ticket: the optimistic local copy is adopted by the
-    // server's authoritative ticket (real KOT number) moments after the fire;
-    // without the watch this dialog keeps showing the terminal-local guess.
+    // Both the acknowledged snapshot and any later updates are server tickets.
     final provider = context.watch<PosProvider>();
-    final printError = provider.kotPrintError;
     final live = provider.kots.firstWhere(
       (k) => identical(k, kot) || k.id == kot.id,
       orElse: () => kot,
@@ -64,14 +61,14 @@ class KOTSentDialog extends StatelessWidget {
           width: 460,
           child: Stack(
             children: [
-              Padding(
-                padding: const EdgeInsets.all(28),
+              SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
-                      width: 64,
-                      height: 64,
+                      width: 48,
+                      height: 48,
                       decoration: const BoxDecoration(
                         color: AppColors.vegGreenBg,
                         shape: BoxShape.circle,
@@ -79,13 +76,18 @@ class KOTSentDialog extends StatelessWidget {
                       child: const Icon(
                         Icons.check_circle_rounded,
                         color: AppColors.vegGreen,
-                        size: 40,
+                        size: 32,
                       ),
                     ),
                     const SizedBox(height: 16),
-                    const Text(
-                      'KOT Sent to Kitchen!',
-                      style: TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
+                    Text(
+                      live.canPrint
+                          ? 'KOT Sent to Kitchen!'
+                          : 'KOT No Longer Active',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 20,
+                      ),
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -98,41 +100,39 @@ class KOTSentDialog extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${plural(live.totalQuantity, 'item')} dispatched to kitchen station.',
-                      style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
+                      live.canPrint
+                          ? '${plural(live.totalQuantity, 'item')} dispatched to kitchen station.'
+                          : 'The original ticket was sent but no longer has items to print.',
+                      style: const TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 13,
+                      ),
                     ),
-                    if (printError != null) ...[
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          const Icon(Icons.print_disabled, color: AppColors.nonVegRed, size: 18),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              printError,
-                              style: const TextStyle(color: AppColors.nonVegRed, fontSize: 13),
-                            ),
+                    const SizedBox(height: 12),
+                    if (live.canPrint)
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          provider.kotPrintMessage(live.id),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 13,
                           ),
-                        ],
+                        ),
                       ),
-                    ],
-                    const SizedBox(height: 24),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          final ok = await provider.reprintKot(live);
-                          if (ok) {
-                            messenger.showSnackBar(
-                              const SnackBar(content: Text('KOT sent to the printer')),
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.print, size: 18),
-                        label: const Text('Reprint KOT'),
+                    const SizedBox(height: 16),
+                    if (live.canPrint)
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: provider.kotPrinting(live.id)
+                              ? null
+                              : () => provider.reprintKot(live),
+                          icon: const Icon(Icons.print, size: 18),
+                          label: const Text('Reprint KOT'),
+                        ),
                       ),
-                    ),
                     const SizedBox(height: 10),
                     // Action buttons — the dialog pops itself; each callback
                     // navigates distinctly (order details vs floor tables).

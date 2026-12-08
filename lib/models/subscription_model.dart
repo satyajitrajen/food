@@ -85,7 +85,7 @@ class RazorpayManualOrder {
 
 /// Result of self-service organization registration
 /// (POST /api/v1/auth/register). The admin PIN is server-generated and shown
-/// once — the terminal binds immediately so PIN login works right away.
+/// once. The terminal binds in a separate, retryable step.
 class RegisterOrgResult {
   final String orgCode;
   final String orgId;

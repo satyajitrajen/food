@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/pos_provider.dart';
 import '../../models/app_nav.dart';
+import '../../models/order_model.dart';
 import '../../widgets/custom_badge.dart';
 import '../modals/kot_preview_dialog.dart';
 import '../modals/variant_and_modifiers_dialog.dart';
@@ -60,6 +61,7 @@ class CartViewScreen extends StatelessWidget {
     final tableNo = activeOrder.tableNumber ?? provider.selectedTable?.tableNumber;
     final orderLabel = tableNo != null ? 'Table $tableNo' : activeOrder.orderTypeLabel;
     final hasUnsentItems = activeOrder.items.any((i) => !i.isKOTSent && !i.isCancelled);
+    final pendingKot = provider.hasPendingKot(activeOrder.id);
 
     return Scaffold(
       backgroundColor: AppColors.creamBg,
@@ -344,61 +346,41 @@ class CartViewScreen extends StatelessWidget {
                     children: [
                       Expanded(
                         child: OutlinedButton(
-                          onPressed: () => Navigator.of(context).pop(),
+                          onPressed: provider.canTakeOrders ? () => Navigator.of(context).pop() : null,
                           child: const Text('+ Add Items'),
                         ),
                       ),
                       const SizedBox(width: 10),
-                      if (hasUnsentItems)
+                      if (hasUnsentItems || pendingKot)
                         Expanded(
                           child: ElevatedButton.icon(
                             style: ElevatedButton.styleFrom(backgroundColor: AppColors.primaryGreen),
-                            onPressed: () {
-                              // Capture the order before the dialog: the
-                              // callback must not depend on live state.
-                              final order = provider.activeOrder;
-                              KOTPreviewDialog.show(
+                            onPressed: () async {
+                              final kot = await KOTPreviewDialog.show(context, order: activeOrder);
+                              if (kot == null || !context.mounted) return;
+                              KOTSentDialog.show(
                                 context,
-                                onSendKOT: () {
-                                  final kot = provider.sendKOT();
-                                  if (kot != null) {
-                                    KOTSentDialog.show(
-                                      context,
-                                      kot: kot,
-                                      // The dialog pops itself; callbacks must
-                                      // not pop again (they navigate instead).
-                                      // Back to the menu to keep adding.
-                                      onAddMoreItems: embedded ? () {} : () => Navigator.of(context).maybePop(),
-                                      onViewOrder: () {
-                                        if (order == null) return;
-                                        // Replace the cart with the order
-                                        // details screen (status + items).
-                                        // Embedded (tablet split view) the cart
-                                        // sits on the app shell: replacing it
-                                        // would drop the shell and the back
-                                        // button, so push on top instead.
-                                        final route = MaterialPageRoute(
-                                          builder: (_) => RunningOrderDetailScreen(order: order),
-                                        );
-                                        if (embedded) {
-                                          Navigator.of(context).push(route);
-                                        } else {
-                                          Navigator.of(context).pushReplacement(route);
-                                        }
-                                      },
-                                      onGoToTables: () {
-                                        // Return to the shell so the Tables tab
-                                        // is actually visible, then switch to it.
-                                        Navigator.of(context).popUntil((r) => r.isFirst);
-                                        provider.goToDest(AppDest.tables);
-                                      },
-                                    );
+                                kot: kot,
+                                onAddMoreItems: embedded ? () {} : () => Navigator.of(context).maybePop(),
+                                onViewOrder: () {
+                                  final order = provider.orderById(kot.orderId) ?? activeOrder;
+                                  final route = MaterialPageRoute(
+                                    builder: (_) => RunningOrderDetailScreen(order: order),
+                                  );
+                                  if (embedded) {
+                                    Navigator.of(context).push(route);
+                                  } else {
+                                    Navigator.of(context).pushReplacement(route);
                                   }
+                                },
+                                onGoToTables: () {
+                                  Navigator.of(context).popUntil((r) => r.isFirst);
+                                  provider.goToDest(AppDest.tables);
                                 },
                               );
                             },
                             icon: const Icon(Icons.send_rounded, size: 16),
-                            label: const Text('Send KOT'),
+                            label: Text(pendingKot ? 'Check KOT status' : 'Send KOT'),
                           ),
                         )
                       else
@@ -418,9 +400,10 @@ class CartViewScreen extends StatelessWidget {
                         ),
                     ],
                   ),
-                  // Explicit checkout: never automatic (waiter taps it when
-                  // the table is ready to pay).
-                  if (!hasUnsentItems && provider.canTakePayment) ...[
+                  // A counter sale may skip dispatch when nothing needs prep.
+                  // Never offer that shortcut on a pending send or at a table.
+                  if (!pendingKot && provider.canTakePayment &&
+                      (!hasUnsentItems || activeOrder.orderType == OrderType.takeaway)) ...[
                     const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,
@@ -432,7 +415,7 @@ class CartViewScreen extends StatelessWidget {
                           );
                         },
                         icon: const Icon(Icons.point_of_sale, size: 16),
-                        label: const Text('Checkout'),
+                        label: Text(hasUnsentItems ? 'Checkout without KOT' : 'Checkout'),
                       ),
                     ),
                   ],

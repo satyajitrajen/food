@@ -362,13 +362,14 @@ type PaymentSplit struct {
 }
 
 type PaymentReq struct {
-	Method    string         `json:"method"` // cash|upi|card|credit
+	Method    string         `json:"method"` // cash|upi|card|credit|split
 	Received  int64          `json:"amount_received_paise"`
 	Splits    []PaymentSplit `json:"splits,omitempty"`
 	Reference *string        `json:"reference,omitempty"`
 	// CustomerID attaches the bill to a customer of this outlet (required
 	// for method "credit", which books the total to their outstanding).
 	CustomerID *string `json:"customer_id,omitempty"`
+	ManagerPin string  `json:"manager_pin,omitempty"`
 }
 
 // Refund is one row of the refund ledger (POST /orders/{id}/refund).
@@ -383,6 +384,8 @@ type Refund struct {
 	StaffName *string   `json:"staff_name"`
 	ShiftID   *string   `json:"shift_id"`
 	Ts        time.Time `json:"ts"`
+	// Allocations are actual amounts refunded by payout method.
+	Allocations []PaymentSplit `json:"allocations,omitempty"`
 }
 
 type RefundReq struct {
@@ -443,6 +446,7 @@ type ShiftOpenReq struct {
 }
 
 type ShiftCloseReq struct {
+	ShiftID       string             `json:"shift_id"`
 	CountedPaise  int64              `json:"counted_paise"`
 	Notes         *string            `json:"notes,omitempty"`
 	Denominations *CashDenominations `json:"denominations,omitempty"`
@@ -742,6 +746,7 @@ func DefaultSettings(outletID string) Settings {
 // outlet's timezone). SalesPaise is gross (grand totals of completed +
 // refunded orders); NetSalesPaise = gross − refunds issued in the window.
 type DashboardReport struct {
+	OrderType          string           `json:"order_type,omitempty"`
 	SalesPaise         int64            `json:"sales_paise"`
 	RefundsPaise       int64            `json:"refunds_paise"`
 	NetSalesPaise      int64            `json:"net_sales_paise"`

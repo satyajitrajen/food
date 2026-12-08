@@ -31,9 +31,9 @@ class BillBreakdown extends StatelessWidget {
             color: AppColors.success,
           ),
         if (o.serviceCharge > 0) _row('Service charge', formatInr(o.serviceCharge)),
-        if (o.taxPercent > 0) ...[
+        if (o.taxPercent > 0 || o.computedTax > 0) ...[
           _row('CGST $halfRate%', formatInr(o.cgst), muted: true),
-          _row('SGST $halfRate%', formatInr(o.computedTax - o.cgst), muted: true),
+          _row('SGST $halfRate%', formatInr(o.sgst), muted: true),
           if (o.isTaxInclusive)
             const Padding(
               padding: EdgeInsets.only(top: 2),

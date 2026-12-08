@@ -11,17 +11,29 @@ import (
 	"foodpos/backend/internal/models"
 )
 
-// paidWindow is the shared WHERE fragment (alias o) + its args.
-const paidWindow = `o.outlet_id = ? AND o.status IN ('completed','refunded') AND o.paid_at >= ? AND o.paid_at < ?`
+// allPaidWindow is the shared WHERE fragment for sales (alias o).
+const allPaidWindow = `o.outlet_id = ? AND o.status IN ('completed','refunded') AND o.paid_at >= ? AND o.paid_at < ?`
 
 func windowArgs(outletID string, from, to time.Time) []any {
 	return []any{outletID, TimeStr(from), TimeStr(to)}
 }
 
 // FillDashboard computes the sales aggregates of rep for orders paid in
-// [from, to) and the refunds/expenses dated in the same window.
+// [from, to) and the refunds/expenses dated in the same window. Order-type
+// filtering applies to the order metrics and refunds, not outlet expenses.
 func (s *Store) FillDashboard(ctx context.Context, outletID string, from, to time.Time, rep *models.DashboardReport) error {
 	args := windowArgs(outletID, from, to)
+	paidWindow := allPaidWindow
+	refundQuery := `SELECT COALESCE(SUM(r.amount_paise),0) FROM refunds r`
+	refundWindow := ` WHERE r.outlet_id = ? AND r.ts >= ? AND r.ts < ?`
+	if rep.OrderType != "" {
+		paidWindow += ` AND o.type = ?`
+		// Filter by the original order type, but book refunds on their own
+		// business day, not the day on which the original order was paid.
+		refundQuery += ` JOIN orders o ON o.id = r.order_id AND o.outlet_id = r.outlet_id`
+		refundWindow += ` AND o.type = ?`
+		args = append(args, rep.OrderType)
+	}
 	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(o.grand_total_paise),0), COUNT(*) FROM orders o WHERE `+paidWindow,
 		args...).Scan(&rep.SalesPaise, &rep.OrderCount); err != nil {
 		return err
@@ -29,7 +41,7 @@ func (s *Store) FillDashboard(ctx context.Context, outletID string, from, to tim
 	if rep.OrderCount > 0 {
 		rep.AOVPaise = rep.SalesPaise / int64(rep.OrderCount)
 	}
-	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(amount_paise),0) FROM refunds WHERE outlet_id = ? AND ts >= ? AND ts < ?`,
+	if err := s.DB.QueryRowContext(ctx, refundQuery+refundWindow,
 		args...).Scan(&rep.RefundsPaise); err != nil {
 		return err
 	}
@@ -93,7 +105,7 @@ func (s *Store) FillDashboard(ctx context.Context, outletID string, from, to tim
 	}
 
 	rows, err = s.DB.QueryContext(ctx, `SELECT COALESCE(o.waiter_id, ''), COALESCE(MAX(o.waiter_name), ''), COUNT(*), SUM(o.grand_total_paise)
-		FROM orders o WHERE `+paidWindow+` GROUP BY COALESCE(o.waiter_id, '') ORDER BY SUM(o.grand_total_paise) DESC`, args...)
+		FROM orders o WHERE `+paidWindow+` GROUP BY COALESCE(o.waiter_id, '') ORDER BY SUM(o.grand_total_paise) DESC, COALESCE(o.waiter_id, '')`, args...)
 	if err != nil {
 		return err
 	}
@@ -110,11 +122,13 @@ func (s *Store) FillDashboard(ctx context.Context, outletID string, from, to tim
 		return err
 	}
 
-	if rep.ExpensesPaise, err = s.SumExpensesBetween(ctx, outletID, from, to); err != nil {
-		return err
-	}
-	if rep.ExpensesByCategory, err = s.ExpensesByCategory(ctx, outletID, from, to); err != nil {
-		return err
+	if rep.OrderType == "" {
+		if rep.ExpensesPaise, err = s.SumExpensesBetween(ctx, outletID, from, to); err != nil {
+			return err
+		}
+		if rep.ExpensesByCategory, err = s.ExpensesByCategory(ctx, outletID, from, to); err != nil {
+			return err
+		}
 	}
 	return s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM kots WHERE outlet_id = ? AND status NOT IN ('served','cancelled')`,
 		outletID).Scan(&rep.PendingKOTs)

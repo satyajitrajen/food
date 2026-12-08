@@ -317,7 +317,9 @@ OrderItem orderItemFromApi(
   MenuItem? Function(String id)? menuLookup,
 ) {
   final menuItemId = _str(j['menu_item_id']);
-  final unitPaise = _int(j['unit_paise']);
+  final unitPrice = _moneySnapshot(j['unit_paise']);
+  final lineTotal = _moneySnapshot(j['total_paise']);
+  final quantity = _int(j['quantity']);
   final mods = (j['modifiers'] as List? ?? [])
       .whereType<Map>()
       .map((m) => ModifierItem(
@@ -329,45 +331,59 @@ OrderItem orderItemFromApi(
       .toList();
   final modsTotal = mods.fold(0.0, (s, m) => s + m.price);
   final menu = menuLookup?.call(menuItemId);
+  final name = _optStr(j['name']) ?? menu?.name ?? menuItemId;
+  final isVeg = j['is_veg'] == null
+      ? menu?.isVeg ?? true
+      : j['is_veg'] == true || j['is_veg'] == 1;
   ProductVariant? variant;
   final variantId = _optStr(j['variant_id']);
-  if (variantId != null) {
-    variant = menu?.variants.where((v) => v.id == variantId).firstOrNull ??
-        ProductVariant(
-          id: variantId,
-          name: 'Variant',
-          price: toRupees(unitPaise) - modsTotal,
-        );
+  final variantName = _optStr(j['variant_name']);
+  final basePrice = unitPrice == null ? null : roundMoney(unitPrice - modsTotal);
+  if (variantId != null || variantName != null) {
+    final catalogVariant = menu?.variants.where((v) => v.id == variantId).firstOrNull;
+    variant = ProductVariant(
+      id: variantId ?? 'order-variant',
+      name: variantName ?? catalogVariant?.name ?? 'Variant',
+      price: basePrice ?? catalogVariant?.price ?? 0,
+    );
   }
   return OrderItem(
     id: _str(j['id']),
-    menuItem: menu ??
-        _menuItemForLookup(
-          menuItemId,
-          _str(j['name'], menuItemId),
-          toRupees(unitPaise) - modsTotal,
-        ),
+    menuItem: menu?.copyWith(
+          name: name,
+          isVeg: isVeg,
+          price: variant == null ? basePrice : null,
+          variants: menu.variants,
+          modifierGroups: menu.modifierGroups,
+        ) ??
+        _menuItemForLookup(menuItemId, name, basePrice ?? 0, isVeg: isVeg),
     selectedVariant: variant,
     selectedModifiers: mods,
-    quantity: _int(j['quantity']),
+    quantity: quantity,
     itemNote: _optStr(j['note']),
     isKOTSent: j['is_kot_sent'] == true,
     isCancelled: j['is_cancelled'] == true,
     cancelReason: _optStr(j['cancel_reason']),
+    unitPriceSnapshot: unitPrice,
+    lineTotalSnapshot: lineTotal == null ? null : (amount: lineTotal, quantity: quantity),
   );
 }
+
+double? _moneySnapshot(dynamic paise) => paise == null ? null : toRupees(_int(paise));
 
 RestaurantOrder orderFromApi(
   Map<String, dynamic> j,
   MenuItem? Function(String id)? menuLookup,
-) => RestaurantOrder(
+) {
+  final status = orderStatusFromApi(_str(j['status']));
+  return RestaurantOrder(
       id: _str(j['id']),
       orderNumber: _str(j['order_number']),
       orderType: orderTypeFromApi(_str(j['type'])),
       tableId: _optStr(j['table_id']),
       tableNumber: _optStr(j['table_number']),
       createdAt: _dtOrNow(j['created_at']),
-      status: orderStatusFromApi(_str(j['status'])),
+      status: status,
       customerName: _optStr(j['customer_name']),
       customerPhone: _optStr(j['customer_phone']),
       deliveryAddress: _optStr(j['delivery_address']),
@@ -400,7 +416,16 @@ RestaurantOrder orderFromApi(
           .toList(),
       totalPaid: toRupees(_int(j['paid_paise'])),
       refundedAmount: toRupees(_int(j['refunded_paise'])),
+      settledAmounts: status == OrderStatus.completed || status == OrderStatus.refunded
+          ? (
+              subtotal: _moneySnapshot(j['subtotal_paise']),
+              discount: _moneySnapshot(j['discount_paise']),
+              tax: _moneySnapshot(j['tax_paise']),
+              total: _moneySnapshot(j['grand_total_paise']),
+            )
+          : null,
     );
+}
 
 /// Backend stores the literal 'split' when a bill has multiple tenders.
 String? _paymentMethodLabel(dynamic v) {

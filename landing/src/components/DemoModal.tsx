@@ -118,7 +118,7 @@ export const DemoModal: React.FC<DemoModalProps> = ({ isOpen, onClose, defaultPl
             </span>
             <h3 className="modal-title" id="demo-modal-title">Book a Hishobkr Demo</h3>
             <p className="modal-subtitle">
-              See how Hishobkr works offline, handles rush-hour KOTs, and closes a shift with a blind cash count.
+              See how Hishobkr handles orders, rush-hour KOTs, and shift close with a blind cash count.
               {defaultPlan && (
                 <span style={{ color: 'var(--brand-primary)', fontWeight: 600 }}>
                   {' '}Selected interest: {defaultPlan} Plan.

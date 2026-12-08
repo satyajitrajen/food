@@ -97,12 +97,20 @@ class SystemPrinter implements PrinterAdapter {
   Future<void> send(List<int> bytes) async {
     final lines = decodeEscPos(bytes);
     final doc = await buildReceiptPdf(lines, paperMm: paperMm);
-    await Printing.layoutPdf(
+    final submitted = await Printing.layoutPdf(
       name: 'Hishobkr receipt',
       format: doc.format,
       onLayout: (_) async => doc.bytes,
     );
+    if (!submitted) throw const SystemPrintCancelled();
   }
+}
+
+class SystemPrintCancelled implements Exception {
+  const SystemPrintCancelled();
+
+  @override
+  String toString() => 'System print was cancelled.';
 }
 
 class ReceiptPdf {

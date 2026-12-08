@@ -40,7 +40,7 @@ export const TemplateHero: React.FC<TemplateHeroProps> = ({ onOpenDemo }) => {
         {/* Check feature pills */}
         <ul className="t-hero-checks">
           <li>
-            <Check size={16} aria-hidden="true" /> Offline-first billing
+            <Check size={16} aria-hidden="true" /> Cloud-based billing
           </li>
           <li>
             <Check size={16} aria-hidden="true" /> KOTs to the kitchen display

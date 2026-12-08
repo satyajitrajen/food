@@ -19,7 +19,9 @@ class CategorySales {
 }
 
 class ReportsScreen extends StatefulWidget {
-  const ReportsScreen({super.key});
+  const ReportsScreen({super.key, this.shareReport = ReportPdf.share});
+
+  final Future<String?> Function(ReportSnapshot) shareReport;
 
   @override
   State<ReportsScreen> createState() => _ReportsScreenState();
@@ -40,51 +42,39 @@ class _ReportsScreenState extends State<ReportsScreen> {
     'Delivery': OrderType.delivery,
   };
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureServerFetch());
+  ({String outlet, String? staff, DateTimeRange range, OrderType? type})?
+  _requestedSelection;
+
+  DateTime get _outletToday {
+    final outlet = context.read<PosProvider>().currentOutlet;
+    final now = DateTime.now();
+    final clock =
+        outlet.timezone == 'Asia/Kolkata' || outlet.timezone == 'Asia/Calcutta'
+        ? now.toUtc().add(const Duration(hours: 5, minutes: 30))
+        : now;
+    return DateTime(clock.year, clock.month, clock.day);
   }
 
-  /// Calendar range backing the selected period chip — used both for local
-  /// date math and as the server request key.
+  /// Calendar dates, interpreted by the server in the outlet's timezone.
   DateTimeRange get _effectiveRange {
-    // Whole calendar days (no time of day), so the same selection produces
-    // the same key all day long and the cached server report is reused.
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+    final today = _outletToday;
     DateTime day(DateTime d) => DateTime(d.year, d.month, d.day);
+    DateTime daysAgo(int n) => DateTime(today.year, today.month, today.day - n);
     switch (_period) {
       case '7D':
-        return DateTimeRange(start: today.subtract(const Duration(days: 6)), end: today);
+        return DateTimeRange(start: daysAgo(6), end: today);
       case '30D':
-        return DateTimeRange(start: today.subtract(const Duration(days: 29)), end: today);
+        return DateTimeRange(start: daysAgo(29), end: today);
       case 'All':
         return DateTimeRange(start: DateTime(2000), end: today);
       case 'Custom':
         final r = _customRange;
         return r == null
-            ? DateTimeRange(start: today.subtract(const Duration(days: 6)), end: today)
+            ? DateTimeRange(start: daysAgo(6), end: today)
             : DateTimeRange(start: day(r.start), end: day(r.end));
       default:
         return DateTimeRange(start: today, end: today);
     }
-  }
-
-  /// Server-computed outlet-wide stats for the selection. Null when the type
-  /// filter is on (server splits can't be re-filtered per type) or the range
-  /// fetch hasn't landed yet — Today falls back to the shift dashboard.
-  DashboardStats? _serverStatsFor(PosProvider provider) {
-    if (_typeFilter != 'All') return null;
-    final range = _effectiveRange;
-    final rangeRep = provider.serverRangeReport;
-    if (rangeRep != null && provider.rangeReportKey == range) return rangeRep;
-    if (_period == 'Today') return provider.serverDashboard;
-    return null;
-  }
-
-  void _ensureServerFetch() {
-    context.read<PosProvider>().fetchRangeReport(_effectiveRange);
   }
 
   bool _inPeriod(DateTime ts) {
@@ -124,23 +114,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Future<void> _pickCustomRange() async {
-    final now = DateTime.now();
+    final now = _outletToday;
     final picked = await showDateRangePicker(
       context: context,
-      initialDateRange: _customRange ??
-          DateTimeRange(
-            start: now.subtract(const Duration(days: 7)),
-            end: now,
-          ),
+      initialDateRange:
+          _customRange ??
+          DateTimeRange(start: now.subtract(const Duration(days: 7)), end: now),
       firstDate: DateTime(now.year - 2),
       lastDate: now,
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() {
         _customRange = picked;
         _period = 'Custom';
       });
-      _ensureServerFetch();
     }
   }
 
@@ -220,26 +207,29 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   /// Aggregates the currently filtered report view into the flat structure
   /// shared by the UI and the PDF download, so a downloaded report always
-  /// matches what is on screen (server truth when available, local cache
-  /// computed offline otherwise).
-  ReportSnapshot _buildSnapshot(PosProvider provider) {
-    final serverStats = _serverStatsFor(provider);
-
-    // W9 (FR-R2): server-computed outlet-wide truth per selected range (admin
-    // + online); local computation from cached orders is the offline fallback.
-    final inPeriod = provider.completedTransactions
-        .where((o) => _inPeriod(o.paidAt ?? o.createdAt))
-        .toList();
+  /// matches what is on screen. Only demo mode computes a local report.
+  ReportSnapshot _buildSnapshot(
+    PosProvider provider,
+    DashboardStats? serverStats,
+  ) {
+    final inPeriod = serverStats != null
+        ? <RestaurantOrder>[]
+        : provider.completedTransactions
+              .where((o) => _inPeriod(o.paidAt ?? o.createdAt))
+              .toList();
     final completed = _typeFilter == 'All'
         ? inPeriod
-        : inPeriod.where((o) => o.orderType == _typeFilters[_typeFilter]).toList();
+        : inPeriod
+              .where((o) => o.orderType == _typeFilters[_typeFilter])
+              .toList();
     // Expenses carry no order type: under a type filter they'd mix unfiltered
     // spend with filtered sales, so both the Expenses card and Estimated
     // Profit render an em dash instead of a number.
     final typeFiltered = _typeFilter != 'All';
 
-    final filteredExpenses =
-        provider.expenses.where((e) => _inPeriod(e.date)).toList();
+    final filteredExpenses = serverStats != null
+        ? <Expense>[]
+        : provider.expenses.where((e) => _inPeriod(e.date)).toList();
 
     final localGross = completed.fold(0.0, (s, o) => s + o.grandTotal);
     final localExpenses = filteredExpenses.fold(0.0, (s, e) => s + e.amount);
@@ -250,7 +240,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final totalExpenses = serverStats?.expenses ?? localExpenses;
     final estimatedProfit = netSales - totalExpenses;
     final orderCount = serverStats?.orderCount ?? completed.length;
-    final aov = orderCount > 0 ? grossSales / orderCount : 0.0;
+    final aov =
+        serverStats?.aov ?? (orderCount > 0 ? grossSales / orderCount : 0.0);
 
     final byTypeServer = serverStats?.salesByType ?? const <String, double>{};
     final typeRows = <ReportRow>[];
@@ -258,7 +249,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
       if (amount > 0) typeRows.add(ReportRow(label, amount));
     }
 
-    if (byTypeServer.isNotEmpty) {
+    if (serverStats != null) {
       addType('Dine-In Orders', byTypeServer['dine_in'] ?? 0);
       addType('Takeaway / Parcel', byTypeServer['takeaway'] ?? 0);
       addType('Direct Delivery', byTypeServer['delivery'] ?? 0);
@@ -268,15 +259,15 @@ class _ReportsScreenState extends State<ReportsScreen> {
           entry.key == OrderType.dineIn
               ? 'Dine-In Orders'
               : entry.key == OrderType.takeaway
-                  ? 'Takeaway / Parcel'
-                  : 'Direct Delivery',
+              ? 'Takeaway / Parcel'
+              : 'Direct Delivery',
           entry.value.amount,
         );
       }
     }
 
     final Map<String, double> byTender;
-    if (serverStats != null && serverStats.salesByTender.isNotEmpty) {
+    if (serverStats != null) {
       byTender = {
         'cash': serverStats.salesByTender['cash'] ?? 0,
         'upi': serverStats.salesByTender['upi'] ?? 0,
@@ -294,27 +285,30 @@ class _ReportsScreenState extends State<ReportsScreen> {
         .map((c) => ReportRow(c.name, c.revenue, count: c.itemQty))
         .toList();
 
-    // Server truth across all terminals when available; this terminal's
-    // cached orders otherwise.
-    final categories =
-        serverStats != null && serverStats.topCategories.isNotEmpty
-            ? toRows(serverStats.topCategories
+    final categories = serverStats != null
+        ? toRows(
+            serverStats.topCategories
                 .map((c) => CategorySales(c.category, c.revenue, c.quantity))
-                .toList())
-            : toRows(_salesByCategory(completed, provider.menuItems));
-    final topItems = serverStats != null && serverStats.topItems.isNotEmpty
-        ? toRows(serverStats.topItems
-            .map((c) => CategorySales(c.category, c.revenue, c.quantity))
-            .toList())
+                .toList(),
+          )
+        : toRows(_salesByCategory(completed, provider.menuItems));
+    final topItems = serverStats != null
+        ? toRows(
+            serverStats.topItems
+                .map((c) => CategorySales(c.category, c.revenue, c.quantity))
+                .toList(),
+          )
         : toRows(_topItems(completed));
-    final waiterRows = serverStats != null && serverStats.staffSales.isNotEmpty
-        ? toRows(serverStats.staffSales
-            .map((w) => CategorySales(w.staffName, w.revenue, w.orderCount))
-            .toList())
+    final waiterRows = serverStats != null
+        ? toRows(
+            serverStats.staffSales
+                .map((w) => CategorySales(w.staffName, w.revenue, w.orderCount))
+                .toList(),
+          )
         : toRows(_salesByWaiter(completed));
 
     final expenseByCat = <ExpenseCategory, double>{};
-    if (serverStats != null && serverStats.expensesByCategory.isNotEmpty) {
+    if (serverStats != null) {
       serverStats.expensesByCategory.forEach((k, v) {
         final cat = expenseCategoryFromApi(k);
         expenseByCat[cat] = (expenseByCat[cat] ?? 0.0) + v;
@@ -344,33 +338,57 @@ class _ReportsScreenState extends State<ReportsScreen> {
       topCategories: categories.take(4).toList(),
       topItems: topItems.take(5).toList(),
       staffSales: waiterRows.take(5).toList(),
-      expensesByCategory:
-          expenseRows.map((e) => ReportRow(e.key.label, e.value)).toList(),
+      expensesByCategory: expenseRows
+          .map((e) => ReportRow(e.key.label, e.value))
+          .toList(),
     );
   }
 
   /// Saves + shares the on-screen report as a PDF.
-  Future<void> _downloadReport() async {
-    final snapshot = _buildSnapshot(context.read<PosProvider>());
+  Future<void> _downloadReport(ReportSnapshot snapshot) async {
     final messenger = ScaffoldMessenger.of(context);
-    final message = await ReportPdf.share(snapshot);
-    messenger.showSnackBar(SnackBar(
-      content: Text(message ?? 'Report PDF ready to share'),
-      duration: const Duration(seconds: 4),
-    ));
+    final message = await widget.shareReport(snapshot);
+    if (!mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message ?? 'Report PDF ready to share'),
+        duration: const Duration(seconds: 4),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<PosProvider>();
-    final r = _buildSnapshot(provider);
+    final range = _effectiveRange;
+    final type = _typeFilters[_typeFilter];
+    final serverStats = provider.rangeReportFor(range, type);
+    final error = provider.rangeReportErrorFor(range, type);
+    final selection = (
+      outlet: provider.currentOutlet.id,
+      staff: provider.currentStaff?.id,
+      range: range,
+      type: type,
+    );
+    if (provider.apiEnabled && _requestedSelection != selection) {
+      _requestedSelection = selection;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _requestedSelection == selection) {
+          provider.fetchRangeReport(range, orderType: type);
+        }
+      });
+    }
+
+    final r = !provider.apiEnabled || serverStats != null
+        ? _buildSnapshot(provider, serverStats)
+        : null;
+    final sales = r?.grossSales ?? 0;
 
     double ratioOf(double amount) =>
-        r.grossSales > 0 ? (amount / r.grossSales).clamp(0.0, 1.0) : 0.0;
+        sales > 0 ? (amount / sales).clamp(0.0, 1.0) : 0.0;
 
     String amountLabel(double amount) {
-      final pct =
-          r.grossSales > 0 ? (amount / r.grossSales * 100).toStringAsFixed(0) : '0';
+      final pct = sales > 0 ? (amount / sales * 100).toStringAsFixed(0) : '0';
       return '${formatInr(amount)} ($pct%)';
     }
 
@@ -384,7 +402,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           IconButton(
             tooltip: 'Download report',
             icon: const Icon(Icons.download_outlined),
-            onPressed: _downloadReport,
+            onPressed: r == null ? null : () => _downloadReport(r),
           ),
         ],
       ),
@@ -395,17 +413,34 @@ class _ReportsScreenState extends State<ReportsScreen> {
             _buildFilterBar(),
             const Divider(height: 1, color: AppColors.borderLight),
             Expanded(
-              child: LayoutBuilder(
-                builder: (context, c) => c.maxWidth >= _wideBreakpoint
-                    ? _buildWideBody(r, ratioOf, amountLabel)
-                    : _buildNarrowBody(r, ratioOf, amountLabel),
-              ),
+              child: r == null
+                  ? _buildUnavailable(
+                      error,
+                      () => provider.fetchRangeReport(range, orderType: type),
+                    )
+                  : LayoutBuilder(
+                      builder: (context, c) => c.maxWidth >= _wideBreakpoint
+                          ? _buildWideBody(r, ratioOf, amountLabel)
+                          : _buildNarrowBody(r, ratioOf, amountLabel),
+                    ),
             ),
           ],
         ),
       ),
     );
   }
+
+  Widget _buildUnavailable(String? error, VoidCallback retry) => Center(
+    child: error == null
+        ? const CircularProgressIndicator(semanticsLabel: 'Loading report')
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(error, textAlign: TextAlign.center),
+              TextButton(onPressed: retry, child: const Text('Retry')),
+            ],
+          ),
+  );
 
   /// Tablet landscape and up: filters in one row, KPIs beside the profit
   /// card, report sections in two columns.
@@ -773,56 +808,57 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   Widget _buildFilterBar() {
     final periodChips = SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final p in const ['Today', '7D', '30D', 'All', 'Custom'])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(p == 'Custom' ? 'Custom${_period == 'Custom' ? '' : '…'}' : p),
-                      selected: _period == p,
-                      selectedColor: AppColors.primaryGreen,
-                      labelStyle: TextStyle(
-                        color: _period == p ? Colors.white : AppColors.textDark,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                      ),
-                      onSelected: (_) {
-                        if (p == 'Custom') {
-                          _pickCustomRange();
-                        } else {
-                          setState(() => _period = p);
-                          _ensureServerFetch();
-                        }
-                      },
-                    ),
-                  ),
-              ],
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final p in const ['Today', '7D', '30D', 'All', 'Custom'])
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(
+                  p == 'Custom' ? 'Custom${_period == 'Custom' ? '' : '…'}' : p,
+                ),
+                selected: _period == p,
+                selectedColor: AppColors.primaryGreen,
+                labelStyle: TextStyle(
+                  color: _period == p ? Colors.white : AppColors.textDark,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+                onSelected: (_) {
+                  if (p == 'Custom') {
+                    _pickCustomRange();
+                  } else {
+                    setState(() => _period = p);
+                  }
+                },
+              ),
             ),
-);
+        ],
+      ),
+    );
     final typeChips = SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final t in ['All', ..._typeFilters.keys])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(t),
-                      selected: _typeFilter == t,
-                      selectedColor: AppColors.primaryGreen,
-                      labelStyle: TextStyle(
-                        color: _typeFilter == t ? Colors.white : AppColors.textDark,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                      ),
-                      onSelected: (_) => setState(() => _typeFilter = t),
-                    ),
-                  ),
-              ],
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final t in ['All', ..._typeFilters.keys])
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                label: Text(t),
+                selected: _typeFilter == t,
+                selectedColor: AppColors.primaryGreen,
+                labelStyle: TextStyle(
+                  color: _typeFilter == t ? Colors.white : AppColors.textDark,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+                onSelected: (_) => setState(() => _typeFilter = t),
+              ),
             ),
-          );
+        ],
+      ),
+    );
     return Container(
       width: double.infinity,
       color: Colors.white,

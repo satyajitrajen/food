@@ -133,7 +133,7 @@ func ValidatePayment(o *models.Order, req models.PaymentReq) error {
 	return err
 }
 
-// PaymentPlan is what a validated payment books: the tender legs (sum ≈
+// PaymentPlan is what a validated payment books: the tender legs (sum =
 // grand total, change already taken off the cash leg), what the customer
 // handed over and the change returned.
 type PaymentPlan struct {
@@ -151,35 +151,44 @@ func PlanPayment(o *models.Order, req models.PaymentReq) (PaymentPlan, error) {
 		return PaymentPlan{}, httpx.NewError(409, "already_paid", "Order is already paid or closed")
 	}
 	if len(req.Splits) > 0 {
+		switch req.Method {
+		case "", "split", "cash", "upi", "card":
+		default:
+			return PaymentPlan{}, httpx.NewError(400, "invalid_method", "Split payments cannot include credit or an unknown method")
+		}
 		sum := int64(0)
 		legs := make([]models.PaymentSplit, 0, len(req.Splits))
-		cashIdx := -1
 		for _, sp := range req.Splits {
 			switch sp.Method {
 			case "cash", "upi", "card":
 			default:
 				return PaymentPlan{}, httpx.NewError(400, "invalid_method", "split method must be cash, upi or card")
 			}
-			if sp.Paise < 0 {
+			// POS money columns (including the amount received) are INTEGER.
+			if sp.Paise < 0 || sp.Paise > math.MaxInt32-sum {
 				return PaymentPlan{}, httpx.ErrInvalidAmount
 			}
 			sum += sp.Paise
-			if sp.Method == "cash" && cashIdx < 0 {
-				cashIdx = len(legs)
-			}
 			legs = append(legs, sp)
 		}
-		if sum+payTolerance < total {
+		if sum < total {
 			return PaymentPlan{}, httpx.ErrShortPayment
 		}
-		change := int64(0)
-		if over := sum - total; over > 0 {
-			// Only cash can be over-tendered (change comes out of the drawer).
-			if cashIdx < 0 || legs[cashIdx].Paise < over {
-				return PaymentPlan{}, httpx.NewError(400, "overpayment", "Digital split legs exceed the bill total")
+		change := sum - total
+		// Only cash can be over-tendered. Allow change across multiple cash legs.
+		over := change
+		for i := range legs {
+			if over == 0 {
+				break
 			}
-			legs[cashIdx].Paise -= over
-			change = over
+			if legs[i].Method == "cash" {
+				deduct := min(legs[i].Paise, over)
+				legs[i].Paise -= deduct
+				over -= deduct
+			}
+		}
+		if over != 0 {
+			return PaymentPlan{}, httpx.NewError(400, "overpayment", "Digital split legs exceed the bill total")
 		}
 		return PaymentPlan{Legs: legs, Received: sum, Change: change}, nil
 	}
@@ -244,16 +253,4 @@ func ValidateRefund(o *models.Order, req models.RefundReq) error {
 		return httpx.NewError(400, "refund_exceeds_total", "Refund exceeds the bill total still refundable")
 	}
 	return nil
-}
-
-// RefundIsCash decides whether the refund leaves the physical drawer.
-func RefundIsCash(orderMethod *string, mode string) bool {
-	switch mode {
-	case "cash":
-		return true
-	case "upi":
-		return false
-	default: // original
-		return orderMethod != nil && *orderMethod == "cash"
-	}
 }

@@ -15,8 +15,8 @@ const BENEFITS = [
   },
   {
     icon: <Database size={22} />,
-    title: 'Offline-First Durability',
-    desc: 'Orders and payments write to a local cache and sync when the network returns. A dead router never stops a live dinner service.',
+    title: 'Connected Outlet Devices',
+    desc: 'Orders and payments are saved to the server so connected devices at the outlet can see the same updates. An internet connection is required.',
   },
   {
     icon: <ChefHat size={22} />,
@@ -53,7 +53,7 @@ export const BenefitsSection: React.FC = () => {
         <div className="t-benefits-intro">
           <span className="t-eyebrow">Benefits</span>
           <h2 className="t-benefits-title">
-            Unlock a New Era of Restaurant Operations, Even When the Internet Drops
+            From the First Order to the Final Cash Count
           </h2>
           <p className="t-benefits-desc">
             Hishobkr treats a restaurant like the high-pressure machine it is. Every screen

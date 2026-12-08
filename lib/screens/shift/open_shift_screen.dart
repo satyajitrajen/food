@@ -98,6 +98,30 @@ class _OpenShiftScreenState extends State<OpenShiftScreen> {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<PosProvider>();
+    if (!provider.canTakeOrders) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Open Daily Shift')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('New shifts are paused. Contact your account owner.',
+                    textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () => Navigator.of(context).pushReplacement(
+                    MaterialPageRoute(builder: (_) => const MainAdaptiveShell()),
+                  ),
+                  child: const Text('Continue to POS'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return Scaffold(
       backgroundColor: AppColors.creamBg,

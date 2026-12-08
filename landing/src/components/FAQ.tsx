@@ -16,7 +16,7 @@ export const FAQ: React.FC = () => {
           <span className="section-eyebrow">Clear Answers</span>
           <h2 className="section-title">Frequently Asked Questions</h2>
           <p className="section-desc">
-            Everything you need to know about offline durability, hardware compatibility, and GST billing.
+            Everything you need to know about connectivity, hardware compatibility, and GST billing.
           </p>
         </div>
 

@@ -2,6 +2,8 @@ import 'dart:async';
 
 import '../api/api_client.dart';
 import '../payments/billing_policy.dart';
+import 'op_specs.dart';
+import 'order_intent.dart';
 import 'outbox.dart';
 
 typedef OpHandler = Future<Map<String, dynamic>?> Function(
@@ -40,6 +42,10 @@ class SyncEngine {
   final List<OutboxOp> _queue = [];
   final Map<String, String> _idMap = {};
   final Map<String, Completer<String?>> _waiters = {};
+  final Map<String, _IntentSubmission> _intentSubmissions = {};
+  final List<OrderIntent> _intents = [];
+  final Set<String> _checkingIntents = {};
+  bool _intentStorageReady = false;
   bool _online = false;
   bool _draining = false;
   bool _initialized = false;
@@ -87,6 +93,8 @@ class SyncEngine {
     } else {
       await store.clear();
     }
+    _intents.addAll(await store.loadOrderIntents());
+    _intentStorageReady = true;
     _emit();
   }
 
@@ -142,12 +150,223 @@ class SyncEngine {
     return done.future;
   }
 
+  bool hasOrderIntent(OrderIntentKind kind, OrderIntentScope scope, String id) {
+    if (_pendingIntent(kind, scope, id) != null) return true;
+    return _intentSubmissions.values.any((s) =>
+        s.kind == kind &&
+        _sameOutlet(s.scope, scope) &&
+        resolveId(s.orderId) == resolveId(id));
+  }
+
+  List<({OrderIntentKind kind, String orderId})> unresolvedOrderIntents(OrderIntentScope scope) =>
+      [
+        for (final entry in _intents)
+          if (_sameOutlet(entry.scope, scope) &&
+              !_intentSubmissions.values.any((s) =>
+                  s.kind == entry.kind && _sameOutlet(entry.scope, s.scope) &&
+                  resolveId(s.orderId) == entry.orderId))
+            (kind: entry.kind, orderId: entry.orderId),
+      ];
+
+  OrderIntent? _pendingIntent(OrderIntentKind kind, OrderIntentScope scope, String id) =>
+      _intents.where((intent) =>
+          intent.kind == kind &&
+          _sameOutlet(intent.scope, scope) &&
+          intent.orderId == resolveId(id)).firstOrNull;
+
+  bool _sameOutlet(OrderIntentScope a, OrderIntentScope b) =>
+      a.orgId == b.orgId && a.outletId == b.outletId;
+
+  /// Enters the in-memory ordering lane behind order creation and item writes.
+  /// Only the identity of an actual submission is journaled before HTTP.
+  Future<OrderIntentResult> submitOrderIntent(
+    OrderIntentKind kind,
+    OrderIntentScope scope,
+    String orderId,
+    Map<String, dynamic> payload,
+    bool Function() isCurrent,
+  ) {
+    if (hasOrderIntent(kind, scope, orderId)) {
+      return Future.value(const OrderIntentResult.unknown());
+    }
+    final op = OutboxOp(
+      id: newOpId(),
+      type: kind.opType,
+      payload: {...payload, 'outlet_id': scope.outletId, 'order_id': orderId},
+    );
+    final submission = _IntentSubmission(kind, scope, orderId, isCurrent);
+    _intentSubmissions[op.id] = submission;
+    _queue.add(op);
+    _emit();
+    unawaited(_drain());
+    return submission.done.future;
+  }
+
+  /// Explicitly asks the server whether the original submission applied.
+  /// A negative answer also fences a late request. No write body is sent.
+  Future<OrderIntentResult> recoverOrderIntent(
+    OrderIntentKind kind,
+    OrderIntentScope scope,
+    String orderId,
+    bool Function() isCurrent,
+  ) async {
+    final intent = _pendingIntent(kind, scope, orderId);
+    if (intent == null || _intentSubmissions.values.any((s) =>
+        s.kind == kind &&
+        _sameOutlet(s.scope, scope) &&
+        resolveId(s.orderId) == resolveId(orderId))) {
+      return const OrderIntentResult.unknown();
+    }
+    if (scope.actorId != intent.scope.actorId) {
+      return const OrderIntentResult.unknown(
+        'Ask the staff member who submitted this change to sign in and check its status.',
+      );
+    }
+    if (!_checkingIntents.add(intent.key)) return const OrderIntentResult.unknown();
+    try {
+      final req = buildOpRequest(kind.opType, {'order_id': intent.orderId});
+      final reply = await api.request(
+        'POST',
+        '${req.path}/resolve',
+        query: {'outlet_id': scope.outletId},
+        idempotencyKey: intent.key,
+      );
+      if (!isCurrent() || reply is! Map) return const OrderIntentResult.unknown();
+      if (reply['status'] == 'not_applied') {
+        await _forgetIntent(intent);
+        return const OrderIntentResult.notApplied(
+          'The server confirmed this change was not applied. Review the order before trying again.',
+        );
+      }
+      if (reply['status'] == 'applied') {
+        final data = reply['data'];
+        if (data is Map && _validIntentData(intent, data, recovering: true)) {
+          final result = data.cast<String, dynamic>();
+          if (!isCurrent()) return const OrderIntentResult.unknown();
+          _ackIntent(intent, result);
+          await _forgetIntent(intent);
+          return OrderIntentResult.applied(result);
+        }
+      }
+      return const OrderIntentResult.unknown();
+    } on ApiException catch (e) {
+      if (e.status == 401) {
+        return const OrderIntentResult.unknown('Sign in again to check the original outcome.');
+      }
+      return const OrderIntentResult.unknown();
+    } catch (_) {
+      return const OrderIntentResult.unknown();
+    } finally {
+      _checkingIntents.remove(intent.key);
+      _emit();
+    }
+  }
+
+  Future<OrderIntentResult> _sendIntent(OutboxOp op, _IntentSubmission submission) async {
+    if (!_intentStorageReady) {
+      return const OrderIntentResult.notApplied(
+        'Could not open the saved outcome journal. Restart the app before trying again.',
+      );
+    }
+    if (!submission.isCurrent()) {
+      return const OrderIntentResult.notApplied('The signed-in staff or outlet changed.');
+    }
+    if (!_online) return const OrderIntentResult.notApplied(offlineMessage);
+    final OrderIntent intent;
+    try {
+      intent = OrderIntent.create(
+        submission.kind, submission.scope, resolveId(submission.orderId),
+      );
+      await store.saveOrderIntent(intent);
+    } catch (_) {
+      return const OrderIntentResult.notApplied(
+        'Could not save this intent on the device. Nothing was sent.',
+      );
+    }
+    _intents.add(intent);
+    if (!submission.isCurrent()) {
+      await _forgetIntent(intent);
+      return const OrderIntentResult.notApplied('The signed-in staff or outlet changed.');
+    }
+    try {
+      final data = await _execute(
+        op.type, {...op.payload, '__intent_submit': true}, intent.key,
+      );
+      if (data == null || !_validIntentData(intent, data) || !submission.isCurrent()) {
+        return const OrderIntentResult.unknown();
+      }
+      _ackIntent(intent, data);
+      await _forgetIntent(intent);
+      return OrderIntentResult.applied(data);
+    } on NetworkException {
+      _setOnline(false);
+      return const OrderIntentResult.unknown();
+    } on ApiException catch (e) {
+      // Transport, gateway, and in-progress errors are not evidence that
+      // the transaction failed. Only a structured refusal from the API is.
+      if (e.status < 400 || e.status >= 500 || e.status == 408 ||
+          e.status == 429 || e.code.startsWith('http_') ||
+          e.code == 'intent_resolved' || e.code == 'in_progress') {
+        return const OrderIntentResult.unknown();
+      }
+      await _forgetIntent(intent);
+      return OrderIntentResult.notApplied(describeWriteError(e));
+    } catch (_) {
+      return const OrderIntentResult.unknown();
+    }
+  }
+
+  bool _validIntentData(OrderIntent intent, Map data, {bool recovering = false}) {
+    if (intent.kind == OrderIntentKind.kot) {
+      return data['order_id'] == intent.orderId &&
+          data['outlet_id'] == intent.scope.outletId &&
+          data['id'] is String && (data['id'] as String).isNotEmpty &&
+          data['kot_number'] is String && (data['kot_number'] as String).isNotEmpty &&
+          data['items'] is List && (recovering || (data['items'] as List).isNotEmpty);
+    }
+    if (data['id'] != intent.orderId || data['outlet_id'] != intent.scope.outletId) {
+      return false;
+    }
+    return switch (intent.kind) {
+      OrderIntentKind.payment => data['invoice_number'] is String &&
+          (data['invoice_number'] as String).isNotEmpty,
+      OrderIntentKind.refund => data['refunded_paise'] is num,
+      OrderIntentKind.kot => false,
+    };
+  }
+
+  void _ackIntent(OrderIntent intent, Map<String, dynamic> data) {
+    _lastSyncAt = DateTime.now();
+    _setOnline(true);
+    onAck?.call(intent.kind.opType, {
+      'order_id': intent.orderId,
+      'outlet_id': intent.scope.outletId,
+    }, data);
+  }
+
+  Future<void> _forgetIntent(OrderIntent intent) async {
+    try {
+      await store.removeOrderIntent(intent);
+      _intents.remove(intent);
+    } catch (_) {
+      // Leaving a confirmed key for another status check is safe.
+    }
+  }
+
   Future<void> _drain() async {
     if (_draining) return;
     _draining = true;
     try {
       while (_queue.isNotEmpty) {
         final op = _queue.first;
+        final submission = _intentSubmissions[op.id];
+        if (submission != null) {
+          final result = await _sendIntent(op, submission);
+          _queue.removeAt(0);
+          _completeUnsentIntent(op.id, result);
+          _emit();
+          continue;
+        }
         try {
           final data = await _execute(op.type, op.payload, op.id);
           _captureIdMap(op.payload, data);
@@ -158,14 +377,23 @@ class SyncEngine {
           onAck?.call(op.type, op.payload, data);
           _complete(op.id, null);
         } on NetworkException {
-          // No connection: nothing in flight can be saved. Fail all of it so
-          // the screens undo what they showed.
+          // No acknowledgement for this ordinary write. Later queued
+          // session writes have not been sent and are dropped.
           _setOnline(false);
           final failed = List<OutboxOp>.from(_queue);
           _queue.clear();
           _emit();
           for (final f in failed) {
-            onRejected?.call(f, ApiException(0, 'offline', offlineMessage));
+            if (_intentSubmissions.containsKey(f.id)) {
+              _completeUnsentIntent(f.id, const OrderIntentResult.notApplied(offlineMessage));
+              continue;
+            }
+            final lostLegacyAck = _legacy && identical(op, f) &&
+                OrderIntentKind.values.any((kind) => kind.opType == f.type);
+            onRejected?.call(f, lostLegacyAck
+                ? ApiException(0, 'legacy_outcome_unknown',
+                    'Could not confirm an older submission. Check the original order before trying again.')
+                : ApiException(0, 'offline', offlineMessage));
             _complete(f.id, offlineMessage);
           }
         } on ApiException catch (e) {
@@ -179,7 +407,9 @@ class SyncEngine {
           onRejected?.call(op, e);
           _complete(op.id, message);
           for (final d in dependents) {
-            _complete(d.id, 'An earlier change to this record failed ($message)');
+            final blocked = 'An earlier change to this record failed ($message)';
+            _complete(d.id, blocked);
+            _completeUnsentIntent(d.id, OrderIntentResult.notApplied(blocked));
           }
         }
       }
@@ -286,6 +516,10 @@ class SyncEngine {
     if (c != null && !c.isCompleted) c.complete(error);
   }
 
+  void _completeUnsentIntent(String opId, OrderIntentResult result) {
+    _intentSubmissions.remove(opId)?.done.complete(result);
+  }
+
   void _setOnline(bool value) {
     if (_online == value) return;
     _online = value;
@@ -294,6 +528,16 @@ class SyncEngine {
   }
 
   void _emit() => onChanged?.call(_online, _queue.length);
+}
+
+class _IntentSubmission {
+  final OrderIntentKind kind;
+  final OrderIntentScope scope;
+  final String orderId;
+  final bool Function() isCurrent;
+  final done = Completer<OrderIntentResult>();
+
+  _IntentSubmission(this.kind, this.scope, this.orderId, this.isCurrent);
 }
 
 /// A write the server did not save (shown in the connection panel).

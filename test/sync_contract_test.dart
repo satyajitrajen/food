@@ -38,6 +38,20 @@ void main() {
     expect(req.body!.containsKey('outlet_id'), isFalse);
   });
 
+  test('credit payment sends the verified manager PIN to the write endpoint', () {
+    final req = buildOpRequest('order.pay', {
+      'order_id': 'order-1',
+      'method': 'credit',
+      'customer_id': 'customer-1',
+      'manager_pin': '123456',
+    });
+    expect(req.body, {
+      'method': 'credit',
+      'customer_id': 'customer-1',
+      'manager_pin': '123456',
+    });
+  });
+
   test('missing path id fails loudly instead of hitting a bad URL', () {
     expect(() => buildOpRequest('order.pay', {'method': 'cash'}), throwsArgumentError);
   });

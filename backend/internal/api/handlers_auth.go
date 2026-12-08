@@ -235,15 +235,20 @@ func (s *Server) checkManagerPIN(ctx context.Context, pin string) (bool, *models
 	if pin == "" {
 		return false, nil, nil
 	}
-	orgID, lockKey := "", "mgrpin:"
-	if c, ok := middleware.ClaimsFrom(ctx); ok {
-		orgID = c.OrgID
-		lockKey += c.ActorID
+	claims, ok := middleware.ClaimsFrom(ctx)
+	if !ok || claims.Scope != auth.ScopeStaff || claims.OrgID == "" || claims.ActorID == "" {
+		return false, nil, httpx.ErrUnauthorized
 	}
+	lockKey := "mgrpin:" + claims.ActorID
 	if err := s.pinLockedErr(nil, lockKey); err != nil {
 		return false, nil, err
 	}
-	ok, st, err := s.matchManagerPIN(ctx, orgID, pin)
+	var st *models.Staff
+	var err error
+	ok = false
+	if len(pin) >= 4 && len(pin) <= 6 && allDigits(pin) {
+		ok, st, err = s.matchManagerPIN(ctx, claims.OrgID, pin)
+	}
 	if err != nil {
 		return false, nil, err
 	}
@@ -298,7 +303,8 @@ func (s *Server) matchManagerPIN(ctx context.Context, orgID, pin string) (bool, 
 		if err != nil {
 			continue
 		}
-		if s.Auth.CheckPIN(row.PINHash, pin) {
+		if row.IsActive && row.OrgID == orgID && (row.Role == "manager" || row.Role == "admin") &&
+			s.Auth.CheckPIN(row.PINHash, pin) {
 			return true, &row.Staff, nil
 		}
 	}
@@ -306,7 +312,7 @@ func (s *Server) matchManagerPIN(ctx context.Context, orgID, pin string) (bool, 
 }
 
 // requireManagerPIN enforces FR-A3 server-side: privileged ops (discount above
-// threshold, item cancellation after KOT, refunds) must carry a valid
+// threshold, item cancellation after KOT, credit sales, refunds) must carry a valid
 // manager/admin PIN of the same org.
 func (s *Server) requireManagerPIN(ctx context.Context, pin string) error {
 	valid, _, err := s.checkManagerPIN(ctx, pin)

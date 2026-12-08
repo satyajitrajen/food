@@ -6,7 +6,7 @@ import { PLAN, REGISTER_PATH } from '../data/plan';
 // Only list what the backend enforces or the app ships (see data/plan.ts).
 const FEATURES = [
   `Up to ${PLAN.maxOutlets} outlets · ${PLAN.maxStaff} staff members`,
-  'Offline-first billing with automatic cloud sync',
+  'Cloud-based billing across connected devices',
   'Unlimited orders & KOTs · kitchen display',
   'Dine-in tables, takeaway & delivery orders',
   'Split payments across cash, UPI & card',

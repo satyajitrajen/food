@@ -191,7 +191,7 @@ func (s *Store) GetAccount(ctx context.Context, id string) (*AccountWithPassword
 // GetAccountWithPassword returns the account + password hash for login.
 type AccountWithPassword struct {
 	models.Account
-	PasswordHash string
+	PasswordHash string `json:"-"`
 }
 
 func (s *Store) GetAccountByEmail(ctx context.Context, email string) (*AccountWithPassword, error) {
@@ -665,6 +665,7 @@ func (s *Store) RegisterOrg(ctx context.Context, name, email, gstin, phone, owne
 		return nil, ErrUnknownPlan
 	}
 	orgID := NewID("org")
+	accountID := NewID("ac")
 	now := Now()
 	trialEnd := now.AddDate(0, 0, plan.TrialDays)
 
@@ -693,7 +694,7 @@ func (s *Store) RegisterOrg(ctx context.Context, name, email, gstin, phone, owne
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO accounts (id, org_id, name, email, password_hash, role, is_active, created_at)
 		 VALUES (?, ?, ?, ?, ?, 'owner', 1, ?)`,
-		NewID("ac"), orgID, ownerName, email, pwHash, TimeStr(now)); err != nil {
+		accountID, orgID, ownerName, email, pwHash, TimeStr(now)); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -709,10 +710,11 @@ func (s *Store) RegisterOrg(ctx context.Context, name, email, gstin, phone, owne
 	if term == "" {
 		term = "POS-01"
 	}
-	if _, err := tx.ExecContext(ctx,
+	var outletTimezone string
+	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO outlets (id, org_id, name, address, terminal, gstin, fssai, phone, is_online)
-		 VALUES (?, ?, ?, '', ?, '', '', '', 1)`,
-		outletID, orgID, outletName, term); err != nil {
+		 VALUES (?, ?, ?, '', ?, '', '', '', 1) RETURNING timezone`,
+		outletID, orgID, outletName, term).Scan(&outletTimezone); err != nil {
 		return nil, err
 	}
 	staffID := NewID("st")
@@ -726,33 +728,19 @@ func (s *Store) RegisterOrg(ctx context.Context, name, email, gstin, phone, owne
 		return nil, err
 	}
 
-	res := &RegisterResult{OrgCode: code, Plan: plan}
-	org, err := s.GetOrganization(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	res.Org = *org
-	accRow, err := s.GetAccountByEmail(ctx, email)
-	if err != nil {
-		return nil, err
-	}
-	res.Account = accRow.Account
-	out, err := s.GetOutlet(ctx, outletID)
-	if err != nil {
-		return nil, err
-	}
-	res.Outlet = *out
-	st, err := s.GetStaff(ctx, staffID)
-	if err != nil {
-		return nil, err
-	}
-	res.Staff = st.Staff
-	sub, err := s.GetSubscriptionWithPlan(ctx, orgID)
-	if err != nil {
-		return nil, err
-	}
-	res.Subscription = sub
-	return res, nil
+	// The committed values are already known. Avoid fallible reads after
+	// commit that would make a successful sign-up look like it failed.
+	return &RegisterResult{
+		OrgCode: code, Plan: plan,
+		Org: models.Organization{ID: orgID, Name: name, Email: email, GSTIN: gstin, Phone: phone,
+			Status: models.OrgTrial, CreatedAt: now, UpdatedAt: now},
+		Account: models.Account{ID: accountID, OrgID: orgID, Name: ownerName, Email: email,
+			Role: "owner", IsActive: true, CreatedAt: now},
+		Outlet: models.Outlet{ID: outletID, OrgID: orgID, Name: outletName, Terminal: term, IsOnline: true, Timezone: outletTimezone},
+		Staff:  models.Staff{ID: staffID, OrgID: orgID, Name: ownerName, Role: "admin", IsActive: true, IsProtected: true},
+		Subscription: &models.OrgSubscription{OrgID: orgID, PlanID: plan.ID, Plan: plan, Status: models.SubTrial,
+			TrialEndsAt: &trialEnd, CurrentPeriodStart: &now, UpdatedAt: now},
+	}, nil
 }
 
 // MetaJSON is a convenience for org_events meta payloads.

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -200,6 +201,15 @@ func validPercent(v *float64, max float64) bool { return v == nil || (*v >= 0 &&
 
 func isManagerRole(role string) bool { return role == "manager" || role == "admin" }
 
+func validOrderType(orderType string) bool {
+	switch orderType {
+	case "dine_in", "takeaway", "delivery":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 	s.withIdempotency(w, r, func() (int, any, error) {
 		var req models.OrderCreate
@@ -210,9 +220,7 @@ func (s *Server) handleCreateOrder(w http.ResponseWriter, r *http.Request) {
 		if outletID == "" {
 			return 0, nil, httpx.NewError(400, "missing_outlet", "outlet_id is required")
 		}
-		switch req.Type {
-		case "dine_in", "takeaway", "delivery":
-		default:
+		if !validOrderType(req.Type) {
 			return 0, nil, httpx.NewError(400, "invalid_type", "type must be dine_in, takeaway or delivery")
 		}
 		if req.Type == "dine_in" && (req.TableID == nil || *req.TableID == "") {
@@ -566,13 +574,33 @@ func (s *Server) handleAddOrderItem(w http.ResponseWriter, r *http.Request) {
 			return 0, nil, err
 		}
 		updated, err := s.Store.MutateOpenOrder(r.Context(), o.ID, service.ApplyBilling,
-			func(tx *sql.Tx, _ *models.Order) error { return store.AddOrderItemTx(r.Context(), tx, o.ID, it) })
+			func(tx *sql.Tx, cur *models.Order) error {
+				if err := requireMenuAvailableForSale(r.Context(), tx, cur.OutletID, it.MenuItemID); err != nil {
+					return err
+				}
+				return store.AddOrderItemTx(r.Context(), tx, cur.ID, it)
+			})
 		if err != nil {
 			return 0, nil, err
 		}
 		s.afterOrderWrite(r, updated)
 		return http.StatusCreated, addItemResponse{Order: updated, ItemID: it.ID}, nil
 	})
+}
+
+// Check under the order mutation transaction so a recent stock-out applies
+// to both adding a new line and increasing the quantity of an existing line.
+func requireMenuAvailableForSale(ctx context.Context, tx *sql.Tx, outletID, menuItemID string) error {
+	var available int
+	err := tx.QueryRowContext(ctx, `SELECT is_available FROM menu_items
+		WHERE id = ? AND outlet_id = ? AND is_deleted = 0 FOR SHARE`, menuItemID, outletID).Scan(&available)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if available == 0 {
+		return httpx.NewError(409, "item_unavailable", "This menu item is not available")
+	}
+	return nil
 }
 
 func (s *Server) handleCancelOrderItem(w http.ResponseWriter, r *http.Request) {
@@ -624,13 +652,22 @@ func (s *Server) handlePatchOrderItem(w http.ResponseWriter, r *http.Request) {
 	var newItemID string
 	o, err := s.Store.MutateOpenOrder(r.Context(), orderID, service.ApplyBilling, func(tx *sql.Tx, cur *models.Order) error {
 		for _, it := range cur.Items {
+			if it.ID != itemID {
+				continue
+			}
+			if req.Quantity > it.Quantity {
+				if err := requireMenuAvailableForSale(r.Context(), tx, cur.OutletID, it.MenuItemID); err != nil {
+					return err
+				}
+			}
 			// FR-A3: lowering a KOT-sent line (incl. to zero) voids food the
 			// kitchen already saw → manager PIN, same as the cancel endpoint.
-			if it.ID == itemID && it.IsKOTSent && req.Quantity < it.Quantity {
+			if it.IsKOTSent && req.Quantity < it.Quantity {
 				if err := s.requireManagerPIN(r.Context(), derefStr(req.ManagerPin)); err != nil {
 					return err
 				}
 			}
+			break
 		}
 		var err error
 		newItemID, err = store.UpdateOrderItemQuantityTx(r.Context(), tx, cur, itemID, req.Quantity)
@@ -653,7 +690,7 @@ func (s *Server) handlePatchOrderItem(w http.ResponseWriter, r *http.Request) {
 // handleFireKOT fires all un-sent, un-cancelled items (FR-K1) in one
 // transaction. Idempotent: a replay returns the originally created KOT.
 func (s *Server) handleFireKOT(w http.ResponseWriter, r *http.Request) {
-	s.withIdempotency(w, r, func() (int, any, error) {
+	s.withOrderIdempotency(w, r, "kot", func(r *http.Request) (int, any, error) {
 		o, err := s.loadOrderForCaller(r, pathID(r, "id"))
 		if err != nil {
 			return 0, nil, err
@@ -743,7 +780,7 @@ func (s *Server) handlePatchKOT(w http.ResponseWriter, r *http.Request) {
 // open shift (409 shift_required without one), credit booking, customer
 // rollup and table release.
 func (s *Server) handlePay(w http.ResponseWriter, r *http.Request) {
-	s.withIdempotency(w, r, func() (int, any, error) {
+	s.withOrderIdempotency(w, r, "pay", func(r *http.Request) (int, any, error) {
 		var req models.PaymentReq
 		if err := httpx.Decode(r, &req); err != nil {
 			return 0, nil, err
@@ -756,6 +793,11 @@ func (s *Server) handlePay(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return 0, nil, err
 		}
+		if req.Method == "credit" {
+			if err := s.requireManagerPIN(r.Context(), req.ManagerPin); err != nil {
+				return 0, nil, err
+			}
+		}
 		if req.CustomerID != nil && *req.CustomerID == "" {
 			req.CustomerID = nil
 		}
@@ -764,7 +806,7 @@ func (s *Server) handlePay(w http.ResponseWriter, r *http.Request) {
 			OrderID: o.ID, ExpectedTotal: o.GrandTotalPaise, Method: req.Method, Legs: plan.Legs,
 			Received: plan.Received, Change: plan.Change, Reference: req.Reference, CustomerID: req.CustomerID,
 		}
-		if in.Method == "" && len(req.Splits) > 0 {
+		if len(req.Splits) > 0 {
 			in.Method = "split"
 		}
 		if in.Method == "credit" {
@@ -792,7 +834,7 @@ func (s *Server) handlePay(w http.ResponseWriter, r *http.Request) {
 // ledger: capped at grand total − refunded, full refund flips the order to
 // 'refunded', replays are idempotent.
 func (s *Server) handleRefund(w http.ResponseWriter, r *http.Request) {
-	s.withIdempotency(w, r, func() (int, any, error) {
+	s.withOrderIdempotency(w, r, "refund", func(r *http.Request) (int, any, error) {
 		var req models.RefundReq
 		if err := httpx.Decode(r, &req); err != nil {
 			return 0, nil, err
@@ -812,12 +854,9 @@ func (s *Server) handleRefund(w http.ResponseWriter, r *http.Request) {
 		if mode == "" {
 			mode = "original"
 		}
-		isCreditSale := o.PaymentMethod != nil && *o.PaymentMethod == "credit"
 		claims, _ := claimsFrom(r)
 		in := store.RefundInput{
 			OrderID: o.ID, Amount: req.AmountPaise, IsFull: req.IsFull, Mode: mode, Reason: req.Reason,
-			IsCash:     !isCreditSale && service.RefundIsCash(o.PaymentMethod, mode),
-			CreditNote: isCreditSale && mode == "original",
 		}
 		if claims != nil {
 			in.StaffID, in.StaffName = claims.ActorID, claims.Name

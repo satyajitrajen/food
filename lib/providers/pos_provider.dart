@@ -4,12 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/api/api_client.dart';
 import '../core/api/dto.dart';
+import '../core/drafts/order_draft.dart';
 import '../core/auth/session_store.dart';
 import '../core/auth/tenant.dart';
 import '../core/notifications/push_notification_service.dart';
+import '../core/printing/print_health.dart';
 import '../core/printing/printing.dart';
 import '../core/printing/receipt_builder.dart';
 import '../core/sync/op_specs.dart';
+import '../core/sync/order_intent.dart';
 import '../core/sync/outbox.dart';
 import '../core/sync/realtime.dart';
 import '../core/sync/sync_engine.dart';
@@ -22,8 +25,10 @@ import '../models/table_model.dart';
 import '../models/menu_model.dart';
 import '../models/order_model.dart';
 import '../models/kot_model.dart';
+import '../models/daily_close_model.dart';
 import '../models/expense_model.dart';
 import '../models/cash_model.dart';
+import '../models/counter_ticket_model.dart';
 import '../models/customer_model.dart';
 import '../models/inventory_model.dart';
 import '../models/settings_model.dart';
@@ -41,7 +46,8 @@ class PosProvider extends ChangeNotifier {
   ApiClient? _api;
   SyncEngine? _sync;
   RealtimeChannel? _realtime;
-  PrinterAdapter? _printer;
+  final PrinterAdapter? _printer;
+  final PrinterAdapter Function(PrinterConfig) _printerFactory;
   TenantStore? _tenantStore;
   SessionStore? _sessionStore;
   TenantInfo? _tenant;
@@ -82,8 +88,12 @@ class PosProvider extends ChangeNotifier {
   String? _loginError;
   String? get loginError => _loginError;
 
-  PosProvider({this.apiEnabled = false, PrinterAdapter? printer, @visibleForTesting ApiClient? api}) {
-    _printer = printer;
+  PosProvider({
+    this.apiEnabled = false,
+    PrinterAdapter? printer,
+    @visibleForTesting ApiClient? api,
+    @visibleForTesting PrinterAdapter Function(PrinterConfig)? printerFactory,
+  }) : _printer = printer, _printerFactory = printerFactory ?? printerFromConfig {
     // No secrets: only the staff/outlet snapshot (tokens stay in OutboxStore,
     // PINs only as salted vault hashes), so this is kept in every mode.
     _sessionStore = SessionStore();
@@ -143,7 +153,7 @@ class PosProvider extends ChangeNotifier {
     unawaited(SharedPreferences.getInstance()
         .then((p) => p.remove('foodpos.pinvault'))
         .then((_) {}, onError: (_) {}));
-    unawaited(_loadDevicePrinters());
+    await _bootPhase(_loadDevicePrinters());
     // Restore the bound tenant + last entitlement before any network calls so
     // hydrations are org-scoped and offline grace survives restarts.
     if (_tenantStore != null) {
@@ -302,21 +312,8 @@ class PosProvider extends ChangeNotifier {
   MenuItem? _menuLookup(String id) =>
       _menuItems.where((m) => m.id == id).firstOrNull;
 
-  /// Re-binds this terminal to a different org (change-code flow): clears the
-  /// previous tenant + entitlement + signed-in staff, then bootstraps the
-  /// new code.
-  Future<void> rebindOrg(String code) async {
-    _tenant = null;
-    _entitlement = null;
-    _currentStaff = null;
-    _staffList.clear();
-    _outlets.clear();
-    await _tenantStore?.clear();
-    await _tenantStore?.clearEntitlement();
-    await _sessionStore?.clear();
-    notifyListeners();
-    await bootstrapOrg(code);
-  }
+  /// Verify the replacement code before clearing the existing sign-in state.
+  Future<void> rebindOrg(String code) => _bootstrapOrg(code, rebind: true);
 
   // ---- Server-truth upserts (API acks + SSE events) ----
 
@@ -353,10 +350,18 @@ class PosProvider extends ChangeNotifier {
         : _tables.where((t) => t.id == incoming.tableId).firstOrNull;
     if (table != null) {
       if (incoming.isClosed) {
+        // Recovery can confirm a bill after the table seats a new order.
+        final activeId = table.activeOrderId;
+        if (activeId == null || (activeId != incoming.id && activeId != oldId && activeId != clientId)) {
+          return;
+        }
         table
           ..status = TableStatus.available
           ..activeOrderId = null
-          ..currentOrderAmount = 0.0;
+          ..currentOrderAmount = 0.0
+          ..runningMinutes = 0
+          ..guestCount = 0
+          ..assignedWaiter = null;
       } else {
         table
           ..status = TableStatus.occupied
@@ -374,12 +379,9 @@ class PosProvider extends ChangeNotifier {
       return;
     }
     final idx = _kots.indexWhere((k) => k.id == incoming.id);
-    var prevStatus = idx >= 0 ? _kots[idx].status : null;
+    final prevStatus = idx >= 0 ? _kots[idx].status : null;
     if (idx >= 0) {
       _kots[idx] = incoming;
-    } else if (_adoptPendingServerKot(incoming)) {
-      // Local optimistic copy absorbed; the server ticket took its place.
-      prevStatus = null;
     } else {
       _kots.insert(0, incoming);
     }
@@ -389,44 +391,6 @@ class PosProvider extends ChangeNotifier {
       _readyAlerts.removeWhere((k) => k.id == incoming.id);
     }
     _maybeFireReadyAlert(previous: prevStatus, kot: incoming);
-  }
-
-  /// Replaces the terminal's optimistic [KOT] for an order with the server's
-  /// authoritative copy. Without this, every fire rendered twice on the KDS:
-  /// once as the local guess (terminal counter) and once as the server ticket
-  /// (outlet counter) that arrives right after via ack/SSE. Matching is by
-  /// order + exact item multiset so legitimate multi-fire tickets (different
-  /// courses fired separately) never collapse into each other.
-  bool _adoptPendingServerKot(KitchenOrderTicket incoming) {
-    if (incoming.items.isEmpty) return false;
-    final pending = _kots.indexWhere((k) =>
-        k.pendingServerAck &&
-        k.orderId == incoming.orderId &&
-        _sameTicketItems(k, incoming));
-    if (pending == -1) return false;
-    final local = _kots[pending];
-    local
-      ..id = incoming.id
-      ..kotNumber = incoming.kotNumber
-      ..status = incoming.status
-      ..pendingServerAck = false
-      ..items
-          .clear()
-      ..items.addAll(incoming.items);
-    return true;
-  }
-
-  bool _sameTicketItems(KitchenOrderTicket a, KitchenOrderTicket b) {
-    String sig(KitchenOrderTicket k) {
-      final names = k.items
-          .where((i) => !i.isCancelled)
-          .map((i) => '${i.menuItem.name} x${i.quantity}')
-          .toList()
-        ..sort();
-      return names.join('|');
-    }
-
-    return sig(a) == sig(b) && sig(a).isNotEmpty;
   }
 
   void _upsertServerTable(Map<String, dynamic> j, {String? replaceLocalId}) {
@@ -446,11 +410,12 @@ class PosProvider extends ChangeNotifier {
     }
   }
 
-  void _applyServerShift(Map<String, dynamic> j) {
+  Shift _applyServerShift(Map<String, dynamic> j) {
     final incoming = shiftFromApi(j);
     if (incoming.isClosed) {
       if (_currentShift?.id == incoming.id) {
         _currentShift = null;
+        _serverShiftDashboard = null;
       }
       final idx = _shiftHistory.indexWhere((s) => s.id == incoming.id);
       if (idx >= 0) {
@@ -461,6 +426,7 @@ class PosProvider extends ChangeNotifier {
     } else {
       _currentShift = incoming;
     }
+    return incoming;
   }
 
   void _upsertServerExpense(Map<String, dynamic> j, {String? replaceLocalId}) {
@@ -571,12 +537,41 @@ class PosProvider extends ChangeNotifier {
         }
         break;
       case 'kot.fire':
+        if (data != null) {
+          final ticket = kotFromApi(data);
+          if (!_kots.any((k) => k.id == ticket.id)) _upsertServerKot(data);
+          final order = orderById(ticket.orderId);
+          if (order != null && !order.isClosed && ticket.canPrint) {
+            final ids = ticket.items.map((item) => item.id).toSet();
+            for (final item in order.items) {
+              if (ids.contains(_sync?.resolveId(item.id) ?? item.id)) item.isKOTSent = true;
+            }
+            if (order.status == OrderStatus.received) order.status = OrderStatus.preparing;
+          }
+        }
+        break;
       case 'kot.status':
         if (data != null) _upsertServerKot(data);
         break;
       case 'shift.open':
-      case 'shift.close':
         if (data != null) _applyServerShift(data);
+        break;
+      case 'shift.close':
+        final shiftId = payload['shift_id'];
+        if (shiftId is String &&
+            data != null &&
+            data['id'] == shiftId &&
+            data['status'] == 'closed' &&
+            data['closed_at'] != null &&
+            data['counted_paise'] is num &&
+            payload['outlet_id'] == data['outlet_id']) {
+          final snapshot = data['outlet_id'] == _currentOutlet.id
+              ? _applyServerShift(data)
+              : shiftFromApi(data);
+          if (_closingShiftSnapshots.containsKey(shiftId)) {
+            _closingShiftSnapshots[shiftId] = snapshot;
+          }
+        }
         break;
       case 'expense.create':
         if (data != null) {
@@ -593,7 +588,9 @@ class PosProvider extends ChangeNotifier {
         if (data != null) _upsertServerCustomer(data);
         break;
       case 'stock.adjust':
-        if (data != null) _upsertServerInventoryItem(data);
+        if (data != null && data['outlet_id'] == _currentOutlet.id) {
+          _upsertServerInventoryItem(data);
+        }
         break;
       case 'menu.create':
       case 'menu.update':
@@ -638,9 +635,9 @@ class PosProvider extends ChangeNotifier {
         unawaited(_refresh(['tables', 'kots']));
         break;
       case 'settings.update':
-        if (data != null) {
+        if (data != null && payload['outlet_id'] == _currentOutlet.id) {
           _settings = _withOutletProfile(settingsFromApi(data));
-        }
+          }
         // Open bills were re-rated by the server.
         unawaited(_refresh(['orders', 'tables']));
         break;
@@ -956,7 +953,9 @@ class PosProvider extends ChangeNotifier {
 
   /// Binds the terminal to an org via its code and loads the org-scoped
   /// outlet/staff lists (device bootstrap). Throws ApiException/NetworkException.
-  Future<void> bootstrapOrg(String code) async {
+  Future<void> bootstrapOrg(String code) => _bootstrapOrg(code);
+
+  Future<void> _bootstrapOrg(String code, {bool rebind = false}) async {
     if (!apiEnabled || _api == null) {
       throw NetworkException('Org setup requires the server connection');
     }
@@ -988,17 +987,25 @@ class PosProvider extends ChangeNotifier {
         if (s is Map) staff.add(staffFromApi(s.cast<String, dynamic>()));
       }
     }
-    _tenant = tenant;
+    if (outlets.isEmpty) {
+      throw const FormatException('No outlets are set up for this organization. Ask the owner to add an outlet in the console.');
+    }
+    final replaceExisting = rebind || (_tenant != null && _tenant!.orgId != orgId);
+    if (replaceExisting) {
+      await _tenantStore?.clearEntitlement();
+      await _sessionStore?.clear();
+      _entitlement = null;
+      _currentStaff = null;
+    }
     await _tenantStore?.save(tenant);
+    _tenant = tenant;
     _outlets
       ..clear()
       ..addAll(outlets);
     _staffList
       ..clear()
       ..addAll(staff.where((s) => s.isActive));
-    if (_outlets.isNotEmpty) {
-      _currentOutlet = _outlets.first;
-    }
+    _currentOutlet = _outlets.first;
     notifyListeners();
     // Narrow the sign-in roster to the chosen outlet.
     unawaited(hydratePublic());
@@ -1006,8 +1013,8 @@ class PosProvider extends ChangeNotifier {
 
   /// Self-service organization onboarding (SaaS): creates the org + owner
   /// account + 7-day Pro trial + first outlet + admin staff via
-  /// POST /api/v1/auth/register, then binds this terminal to the new org
-  /// (same hydration as [bootstrapOrg]) so PIN login works immediately.
+  /// POST /api/v1/auth/register. [bootstrapOrg] is a separate, retryable
+  /// device setup step; it must never replay registration.
   /// Returns the org code + one-time admin PIN for the success screen.
   /// Throws ApiException/NetworkException/FormatException on failure.
   Future<RegisterOrgResult> registerOrg({
@@ -1054,8 +1061,6 @@ class PosProvider extends ChangeNotifier {
     if (result.orgCode.isEmpty || result.orgId.isEmpty) {
       throw const FormatException('Registration failed. Try again.');
     }
-    // Bind the terminal to the freshly provisioned org.
-    await bootstrapOrg(result.orgCode);
     return result;
   }
 
@@ -1105,6 +1110,7 @@ class PosProvider extends ChangeNotifier {
   /// terminal announces a change). Network errors propagate.
   Future<void> _reload(Iterable<String> resources) async {
     final outletId = _currentOutlet.id;
+    final printerScope = _printOutletScope;
     Map<String, String> q = {'outlet_id': outletId};
     for (final r in resources) {
       switch (r) {
@@ -1142,7 +1148,8 @@ class PosProvider extends ChangeNotifier {
           break;
         case 'kots':
           final kots = await _tryRead('/api/v1/kots', q);
-          if (kots is Map && kots['kots'] is List) {
+          if (printerScope == _printOutletScope &&
+              kots is Map && kots['kots'] is List) {
             _kots
               ..clear()
               ..addAll((kots['kots'] as List)
@@ -1160,6 +1167,7 @@ class PosProvider extends ChangeNotifier {
           break;
         case 'settings':
           final settings = await _tryRead('/api/v1/settings', q);
+          if (printerScope != _printOutletScope) break;
           if (settings is Map) {
             _settings = settingsFromApi(settings.cast<String, dynamic>());
           }
@@ -1345,20 +1353,78 @@ class PosProvider extends ChangeNotifier {
     return sync.push(type, {'outlet_id': _currentOutlet.id, ...payload});
   }
 
+  OrderIntentScope? get _intentScope {
+    final staff = _currentStaff;
+    if (staff == null) return null;
+    return (orgId: _tenant?.orgId ?? '', outletId: _currentOutlet.id, actorId: staff.id);
+  }
+
+  bool _hasIntent(OrderIntentKind kind, String orderId) {
+    final scope = _intentScope;
+    return scope != null && (_sync?.hasOrderIntent(kind, scope, orderId) ?? false);
+  }
+
+  List<({OrderIntentKind kind, String orderId})> get unresolvedOrderIntents {
+    final scope = _intentScope;
+    return scope == null ? const [] : _sync?.unresolvedOrderIntents(scope) ?? const [];
+  }
+
+  Future<OrderIntentResult> _submitIntent(
+    OrderIntentKind kind, String orderId, Map<String, dynamic> payload,
+  ) {
+    final scope = _intentScope;
+    if (scope == null) {
+      return Future.value(const OrderIntentResult.notApplied('Sign in before saving.'));
+    }
+    _flushDraft(orderId);
+    return _sync!.submitOrderIntent(kind, scope, orderId, payload,
+        () => !_disposed && _intentScope == scope);
+  }
+
+  Future<OrderIntentResult> _recoverIntent(OrderIntentKind kind, String orderId) async {
+    final sync = _sync;
+    final scope = _intentScope;
+    if (sync == null || scope == null) return const OrderIntentResult.unknown();
+    final result = await sync.recoverOrderIntent(kind, scope, orderId,
+        () => !_disposed && _intentScope == scope);
+    if (result.status == OrderIntentStatus.notApplied && _intentScope == scope) {
+      final id = sync.resolveId(orderId);
+      final order = await _tryRead('/api/v1/orders/${Uri.encodeComponent(id)}',
+          {'outlet_id': scope.outletId});
+      if (_intentScope == scope && order is Map && order['id'] == id) {
+        _upsertServerOrder(order.cast<String, dynamic>());
+        notifyListeners();
+      }
+    }
+    return result;
+  }
+
   void _registerOps() {
     final api = _api!;
     final sync = _sync!;
     for (final type in knownOpTypes) {
       sync.register(type, (p) async {
+        // A legacy outbox can contain a cash count with no shift identity.
+        // Never send that count, including to a server predating this guard.
+        final shiftId = p['shift_id'];
+        if (type == 'shift.close' && (shiftId is! String || shiftId.trim().isEmpty)) {
+          throw ApiException(400, 'missing_shift_id',
+              'This cash count cannot be linked to a shift. Start a new count.');
+        }
         final req = buildOpRequest(type, p);
         final outletId = (p['outlet_id'] ?? _currentOutlet.id).toString();
-        final resp = await api.request(
+        final intentSubmit = p['__intent_submit'] == true;
+        Future<dynamic> send() => api.request(
           req.method,
-          req.path,
+          intentSubmit ? '${req.path}/submit' : req.path,
           query: {'outlet_id': outletId},
           body: req.body,
           idempotencyKey: req.idempotent ? p['__key']?.toString() : null,
+          retryAuth: !intentSubmit,
         );
+        final resp = type == 'stock.adjust'
+            ? await _requireStockAck(send, p['item_id'], outletId)
+            : await send();
         if (resp is! Map) return null;
         final map = resp.cast<String, dynamic>();
         // Refunds answer {order, refunded_paise, ...}; acks want the order.
@@ -1374,11 +1440,20 @@ class PosProvider extends ChangeNotifier {
   /// re-reads the outlet (now, or as soon as the connection is back) so the
   /// screen shows exactly what the server has.
   void _onOpRejected(OutboxOp op, ApiException e) {
-    final message = e.code == 'offline' ? SyncEngine.offlineMessage : SyncEngine.describeWriteError(e);
+    final stockUnconfirmed = op.type == 'stock.adjust' &&
+        (e.code == 'offline' || e.code == 'stock_ack_missing');
+    final message = stockUnconfirmed
+        ? _stockUnconfirmed
+        : e.code == 'offline'
+        ? SyncEngine.offlineMessage
+        : SyncEngine.describeWriteError(e);
     _rejections.insert(0, SyncRejection(op.type, message, DateTime.now()));
     if (_rejections.length > 20) _rejections.removeLast();
     _lastSyncError = message;
-    if (!_saveErrors.isClosed) _saveErrors.add('Not saved: $message');
+    if (!_saveErrors.isClosed) {
+      _saveErrors.add(stockUnconfirmed || e.code == 'legacy_outcome_unknown'
+          ? message : 'Not saved: $message');
+    }
     switch (op.type) {
       case 'order.create':
         final localId = op.payload['local_id']?.toString();
@@ -1875,16 +1950,23 @@ class PosProvider extends ChangeNotifier {
     return error;
   }
 
-  /// Closes the drawer. Saved on the server first, so a Z-report fetched
-  /// afterwards reflects the closed shift. Returns null when closed,
-  /// otherwise why not (the shift then stays open).
-  Future<String?> closeShift({
+  final Map<String, Shift?> _closingShiftSnapshots = {};
+
+  /// Closes only the shift the cashier counted. Returns the close response,
+  /// not the open shift that was displayed before the request.
+  Future<({Shift? shift, String? error})> closeShift({
+    required String shiftId,
     required double actualCash,
     String? notes,
     CashDenomination? denominations,
   }) async {
     final open = _currentShift;
-    if (open == null) return 'No open shift';
+    if (open == null || open.id != shiftId) {
+      return (
+        shift: null,
+        error: 'This shift is no longer open. Start a new count for the current shift.',
+      );
+    }
     if (_sync == null) {
       open
         ..closedAt = DateTime.now()
@@ -1895,20 +1977,54 @@ class PosProvider extends ChangeNotifier {
       _shiftHistory.insert(0, open);
       _currentShift = null;
       notifyListeners();
+      return (shift: open, error: null);
+    }
+    if (_closingShiftSnapshots.containsKey(shiftId)) {
+      return (shift: null, error: 'This shift is already being closed.');
+    }
+    _closingShiftSnapshots[shiftId] = null;
+    try {
+      final error = await _push('shift.close', {
+        'shift_id': shiftId,
+        'counted_paise': toPaise(actualCash),
+        if (notes != null && notes.isNotEmpty) 'notes': notes,
+        if (denominations != null) 'denominations': denominationsToApi(denominations),
+      });
+      if (error != null) return (shift: null, error: error);
+      final closed = _closingShiftSnapshots[shiftId];
+      if (closed != null) return (shift: closed, error: null);
+      await _refresh(['shift', 'shifts']);
+      return (
+        shift: null,
+        error: 'The server did not confirm this shift close. Check Shift Management before trying again.',
+      );
+    } finally {
+      _closingShiftSnapshots.remove(shiftId);
+    }
+  }
+
+  /// Fresh count for the confirmation dialog, or null when it can't be checked.
+  Future<int?> fetchOpenShiftTableCount() async {
+    if (!apiEnabled) {
+      return _tables.where((t) =>
+          t.status == TableStatus.occupied || t.status == TableStatus.billing).length;
+    }
+    final outletId = _currentOutlet.id;
+    try {
+      final data = await _api!.request('GET', '/api/v1/tables',
+          query: {'outlet_id': outletId});
+      if (outletId != _currentOutlet.id || data is! Map || data['tables'] is! List) {
+        return null;
+      }
+      return (data['tables'] as List).whereType<Map>().where((t) =>
+          t['status'] == 'occupied' || t['status'] == 'billing').length;
+    } on ApiException {
+      return null;
+    } on NetworkException {
+      return null;
+    } on FormatException {
       return null;
     }
-    final error = await _push('shift.close', {
-      'counted_paise': toPaise(actualCash),
-      if (notes != null && notes.isNotEmpty) 'notes': notes,
-      if (denominations != null) 'denominations': denominationsToApi(denominations),
-    });
-    if (error == null) {
-      _currentShift = null; // applyServerTruth already moved it to history
-      // The dashboard belongs to the shift: closing it zeroes the KPIs.
-      _serverShiftDashboard = null;
-      notifyListeners();
-    }
-    return error;
   }
 
   // Cash In / Out
@@ -2357,13 +2473,16 @@ class PosProvider extends ChangeNotifier {
     String? note,
     int quantity = 1,
   }) {
+    if (!canTakeOrders || quantity <= 0 ||
+        !item.isAvailable ||
+        _menuItems.any((dish) => dish.id == item.id && !dish.isAvailable)) {
+      return;
+    }
     if (_activeOrder == null) {
       // No table picked: a counter sale. Dine-in always needs a table.
       startNewOrder(_newOrderType == OrderType.dineIn ? OrderType.takeaway : _newOrderType);
       if (_activeOrder == null) return; // new orders blocked (subscription)
     }
-    if (quantity <= 0) return;
-
     // Check if same item with same variant and modifiers exists.
     // itemNote participates in the identity so different cooking notes
     // don't merge into one line (and lose a note).
@@ -2407,6 +2526,10 @@ class PosProvider extends ChangeNotifier {
   }
 
   void incrementItem(OrderItem item) {
+    if (!canTakeOrders ||
+        _menuItems.any((dish) => dish.id == item.menuItem.id && !dish.isAvailable)) {
+      return;
+    }
     item.quantity += 1;
     final owner = _ownerOf(item);
     if (owner != null) _pushItemQty(owner, item);
@@ -2517,8 +2640,40 @@ class PosProvider extends ChangeNotifier {
   List<KitchenOrderTicket> get kots => List.unmodifiable(
       _kots.where((k) => k.outletId == _currentOutlet.id));
 
+  bool hasPendingKot(String orderId) => _hasIntent(OrderIntentKind.kot, orderId);
+
+  Future<KotSendResult> submitKOT(String orderId, {bool checkStatus = false}) async {
+    if (_sync == null) {
+      final ticket = sendKOT();
+      return ticket != null
+          ? KotSendResult.sent(ticket)
+          : const KotSendResult.notSent(
+              OrderIntentStatus.notApplied, 'No unsent items on this order.');
+    }
+    if (!checkStatus && _activeOrder?.id != orderId) {
+      return const KotSendResult.notSent(
+          OrderIntentStatus.notApplied, 'The active order changed.');
+    }
+    final scope = _intentScope;
+    final result = checkStatus
+        ? await _recoverIntent(OrderIntentKind.kot, orderId)
+        : await _submitIntent(OrderIntentKind.kot, orderId, {});
+    final data = result.data;
+    if (data == null) return KotSendResult.notSent(result.status, result.message!);
+    if (_intentScope != scope) {
+      return const KotSendResult.notSent(
+          OrderIntentStatus.unknown, 'The outlet changed. Reopen the order to view its kitchen ticket.');
+    }
+    final ticket = kotFromApi(data);
+    // Only the original acknowledged submit can auto-print. A status check
+    // exposes the confirmed ticket for an explicit, marked reprint.
+    if (!checkStatus) _printKot(ticket);
+    return KotSendResult.sent(ticket);
+  }
+
+  /// Synchronous local demo/test action. API callers must await [submitKOT].
   KitchenOrderTicket? sendKOT() {
-    if (_activeOrder == null || _activeOrder!.items.isEmpty) return null;
+    if (apiEnabled || _activeOrder == null || _activeOrder!.items.isEmpty) return null;
 
     final unsentItems = _activeOrder!.items.where((i) => !i.isKOTSent && !i.isCancelled).toList();
     if (unsentItems.isEmpty) return null;
@@ -2527,7 +2682,7 @@ class PosProvider extends ChangeNotifier {
     final kot = KitchenOrderTicket(
       id: 'kot-${DateTime.now().millisecondsSinceEpoch}',
       outletId: _currentOutlet.id,
-      kotNumber: 'KOT (sending #$_kotCounter)',
+      kotNumber: 'KOT #$_kotCounter',
       orderId: _activeOrder!.id,
       tableNumber: _activeOrder!.tableNumber ?? _selectedTable?.tableNumber,
       orderType: _activeOrder!.orderType,
@@ -2536,9 +2691,6 @@ class PosProvider extends ChangeNotifier {
       items: unsentItems.map((i) => i.copy()).toList(),
       specialInstructions: _activeOrder!.orderNote,
       status: KOTStatus.newTicket,
-      // Optimistic write: the number above is a terminal-local guess until the
-      // server ack adopts its authoritative KOT number.
-      pendingServerAck: true,
     );
 
     _kots.insert(0, kot);
@@ -2563,10 +2715,6 @@ class PosProvider extends ChangeNotifier {
     }
 
     notifyListeners();
-    _push('kot.fire', {'order_id': kot.orderId, 'local_kot_id': kot.id});
-    if (_settings.autoPrintKOT) {
-      _printKot(kot);
-    }
     return kot;
   }
 
@@ -2806,13 +2954,35 @@ class PosProvider extends ChangeNotifier {
 
   // Payment Execution & Receipt
 
+  bool hasPendingPayment(String orderId) => _hasIntent(OrderIntentKind.payment, orderId);
+
+  Future<PaymentResult> recoverPayment(String orderId) async {
+    final scope = _intentScope;
+    final result = await _recoverIntent(OrderIntentKind.payment, orderId);
+    final data = result.data;
+    if (data == null) {
+      return result.status == OrderIntentStatus.unknown
+          ? PaymentResult.unknown(result.message!)
+          : PaymentResult.failed(result.message!);
+    }
+    final paid = orderFromApi(data, _menuLookup);
+    if (_intentScope != scope) return PaymentResult.ok(paid);
+    if (_sync?.resolveId(_activeOrder?.id ?? '') == paid.id) {
+      _activeOrder = null;
+      _selectedTable = null;
+      notifyListeners();
+    }
+    unawaited(_refresh(['shift', 'customers', 'tables']));
+    return PaymentResult.ok(paid);
+  }
+
   /// Settles the active order. The payment is sent to the server first and
   /// nothing changes on screen until the server confirmed it; the result
   /// then carries the paid order (with the server's invoice number) and the
-  /// receipt prints. On failure [PaymentResult.error] says why and the order
-  /// stays open. Split tender: every leg must be non-negative and cover the
+  /// receipt prints. An unconfirmed result needs [recoverPayment] before
+  /// collecting again. Split tender: every leg must be non-negative and cover the
   /// bill; the cash leg may receive more (change). Credit needs
-  /// [creditCustomerId].
+  /// [creditCustomerId] and [managerPin].
   Future<PaymentResult> completePayment({
     required String paymentMethod,
     required double amountPaid,
@@ -2820,10 +2990,18 @@ class PosProvider extends ChangeNotifier {
     double? cashTendered,
     String? reference,
     String? creditCustomerId,
+    String? managerPin,
   }) async {
     const invalid = PaymentResult.failed('Payment does not cover the bill');
     final active = _activeOrder;
     if (active == null) return const PaymentResult.failed('No open order');
+    if (hasPendingPayment(active.id)) {
+      return const PaymentResult.unknown(OrderIntentResult.unknownMessage);
+    }
+    if (active.isClosed) return const PaymentResult.failed('This order is already closed.');
+    if (hasPendingKot(active.id)) {
+      return const PaymentResult.failed('Check the kitchen ticket status before checkout.');
+    }
     final due = active.grandTotal;
     if (amountPaid + 0.005 < due) return invalid;
 
@@ -2844,12 +3022,15 @@ class PosProvider extends ChangeNotifier {
     if (isCredit && (creditCustomerId == null || creditCustomerId.isEmpty)) {
       return const PaymentResult.failed('Choose the customer for a credit bill');
     }
+    if (isCredit && (managerPin == null || !RegExp(r'^[0-9]{4,6}$').hasMatch(managerPin))) {
+      return const PaymentResult.failed('Enter a manager PIN with 4–6 digits');
+    }
 
-    final error = await _push('order.pay', {
-      'order_id': active.id,
-      'method': paymentMethodToApi(splits != null && splits.length > 1
-          ? legs.first.method
-          : paymentMethod),
+    final scope = _intentScope;
+    final intent = _sync == null ? null : await _submitIntent(OrderIntentKind.payment, active.id, {
+      'method': splits != null && splits.length > 1
+          ? 'split'
+          : paymentMethodToApi(paymentMethod),
       'amount_received_paise': toPaise(amountPaid),
       if (splits != null && splits.length > 1)
         'splits': [
@@ -2861,16 +3042,23 @@ class PosProvider extends ChangeNotifier {
         ],
       if (reference != null && reference.trim().isNotEmpty) 'reference': reference.trim(),
       if (isCredit) 'customer_id': creditCustomerId,
+      if (isCredit) 'manager_pin': managerPin,
     });
-    if (error != null) return PaymentResult.failed(error);
+    if (intent?.status == OrderIntentStatus.unknown) {
+      return PaymentResult.unknown(intent!.message!);
+    }
+    if (intent?.status == OrderIntentStatus.notApplied) {
+      return PaymentResult.failed(intent!.message!);
+    }
     if (_sync == null) _settleLocally(active, paymentMethod, legs, reference);
 
     // Saved. applyServerTruth already replaced the order with the server's
     // copy (status, invoice number, tender legs).
-    final serverId = _sync?.resolveId(active.id) ?? active.id;
-    final paid = _orders.where((o) => o.id == serverId || o.id == active.id).firstOrNull ?? active;
+    final data = intent?.data;
+    final paid = data == null ? active : orderFromApi(data, _menuLookup);
+    if (_intentScope != scope) return PaymentResult.ok(paid);
     // What the customer handed over (incl. change) is only known here.
-    paid.totalPaid = splits == null ? amountPaid : allocated;
+    if (_sync == null) paid.totalPaid = splits == null ? amountPaid : allocated;
     if (paid.tableId != null) {
       final table = _tables.where((t) => t.id == paid.tableId).firstOrNull;
       if (table != null && (table.activeOrderId == paid.id || table.activeOrderId == active.id)) {
@@ -2883,8 +3071,10 @@ class PosProvider extends ChangeNotifier {
           ..assignedWaiter = null;
       }
     }
-    _activeOrder = null;
-    _selectedTable = null;
+    if (_activeOrder?.id == paid.id || _activeOrder?.id == active.id) {
+      _activeOrder = null;
+      _selectedTable = null;
+    }
     notifyListeners();
     // Drawer totals and customer balances come from the server.
     unawaited(_refresh(['shift', 'customers', 'tables']));
@@ -2924,9 +3114,19 @@ class PosProvider extends ChangeNotifier {
   }
 
   // Refunds
+  bool hasPendingRefund(String orderId) => _hasIntent(OrderIntentKind.refund, orderId);
+
+  Future<OrderIntentResult> recoverRefund(String orderId) async {
+    final result = await _recoverIntent(OrderIntentKind.refund, orderId);
+    if (result.status == OrderIntentStatus.applied) {
+      unawaited(_refresh(['shift', 'customers']));
+    }
+    return result;
+  }
+
   /// Refunds a paid bill. Sent to the server first; returns null once the
-  /// server recorded it (the order and drawer then show the server's
-  /// numbers), otherwise why it was not recorded.
+  /// server recorded it. If the result is unconfirmed, [hasPendingRefund]
+  /// remains true and [recoverRefund] checks the original attempt.
   Future<String?> processRefund({
     required String orderId,
     required double amount,
@@ -2935,6 +3135,8 @@ class PosProvider extends ChangeNotifier {
     String refundMode = 'Cash',
     String? managerPin,
   }) async {
+    if (hasPendingRefund(orderId)) return OrderIntentResult.unknownMessage;
+    if (hasPendingPayment(orderId)) return 'Check the original payment status before refunding.';
     final order = _orders.where((o) => o.id == orderId).firstOrNull;
     if (order == null) return 'Order not found';
     if (order.status != OrderStatus.completed) return 'Only paid bills can be refunded';
@@ -2944,8 +3146,7 @@ class PosProvider extends ChangeNotifier {
     if (amount <= 0 || amount > refundable + 0.005) {
       return 'Refund must be between ₹1 and ${refundable.toStringAsFixed(2)}';
     }
-    final error = await _push('order.refund', {
-      'order_id': orderId,
+    final result = _sync == null ? null : await _submitIntent(OrderIntentKind.refund, orderId, {
       'amount_paise': toPaise(amount),
       'reason': reason,
       'is_full_refund': isFullRefund,
@@ -2953,8 +3154,8 @@ class PosProvider extends ChangeNotifier {
       // FR-A3: refunds are manager-gated server-side.
       if (managerPin != null && managerPin.isNotEmpty) 'manager_pin': managerPin,
     });
-    if (error == null) unawaited(_refresh(['shift', 'customers']));
-    return error;
+    if (result?.message == null) unawaited(_refresh(['shift', 'customers']));
+    return result?.message;
   }
 
   // Expenses
@@ -3064,27 +3265,69 @@ class PosProvider extends ChangeNotifier {
   final List<StockAdjustment> _stockLog = [];
   List<StockAdjustment> get stockLog => List.unmodifiable(_stockLog);
 
-  void adjustStock(String itemId, double change, String reason) {
+  static const _stockUnconfirmed =
+      'Could not confirm the stock adjustment. Check the Stock Log before trying again.';
+
+  /// A committed adjustment might outlive its response. Treat a network
+  /// failure, a server error, or an invalid success body as unconfirmed.
+  Future<Map<dynamic, dynamic>> _requireStockAck(
+    Future<dynamic> Function() send,
+    Object? itemId,
+    String outletId,
+  ) async {
+    try {
+      final result = await send();
+      if (result is Map &&
+          result['id'] == itemId &&
+          result['outlet_id'] == outletId &&
+          result['stock'] is num &&
+          (result['stock'] as num).isFinite) {
+        return result;
+      }
+    } on FormatException {
+      // The response body could not be decoded.
+    } on ApiException catch (e) {
+      if (e.status < 500) rethrow;
+    }
+    throw ApiException(0, 'stock_ack_missing', _stockUnconfirmed);
+  }
+
+  /// Null means the server acknowledged the adjustment (or it was applied
+  /// in the local demo). Never change real stock or the log before the ack.
+  Future<String?> adjustStock(String itemId, double change, String reason) async {
+    if (!canManage) return 'Only managers can adjust stock.';
     final item = _inventory.where((i) => i.id == itemId).firstOrNull;
-    if (item == null) return;
-    item.availableStock = (item.availableStock + change).clamp(0.0, double.infinity);
+    if (item == null) return 'Inventory item not found.';
+    if (!change.isFinite || change == 0) return 'Enter a finite quantity above 0.';
+    final adjustmentReason = reason.trim();
+    if (adjustmentReason.isEmpty) return 'Choose an adjustment reason.';
+    if (apiEnabled) {
+      if (_sync == null) return _stockUnconfirmed;
+      final error = await _push('stock.adjust', {
+        'item_id': itemId,
+        'delta': change,
+        'reason': adjustmentReason,
+      });
+      return error == SyncEngine.offlineMessage ? _stockUnconfirmed : error;
+    }
+
+    final nextStock = item.availableStock + change;
+    if (nextStock < 0) return 'Cannot remove more than the available stock.';
+    if (!nextStock.isFinite) return 'Enter a smaller quantity.';
+    item.availableStock = nextStock;
     _stockLog.insert(
       0,
       StockAdjustment(
         itemId: itemId,
         itemName: item.name,
         change: change,
-        reason: reason,
+        reason: adjustmentReason,
         staffName: _currentStaff?.name ?? 'Staff',
         timestamp: DateTime.now(),
       ),
     );
     notifyListeners();
-    _push('stock.adjust', {
-      'item_id': itemId,
-      'delta': change,
-      'reason': reason,
-    });
+    return null;
   }
 
   // Suppliers & Purchases
@@ -3130,38 +3373,60 @@ class PosProvider extends ChangeNotifier {
 
   Future<void> _fetchShiftDashboard() async {
     final shift = _currentShift;
+    final outletId = _currentOutlet.id;
     if (!apiEnabled || _api == null) return;
     if (_currentStaff?.role != StaffRole.admin || shift == null) {
       _serverShiftDashboard = null;
       return;
     }
     final dash = await _tryRead('/api/v1/reports/dashboard', {
-      'outlet_id': _currentOutlet.id,
+      'outlet_id': outletId,
       'from': shift.startedAt.toUtc().toIso8601String(),
     });
-    if (dash is Map) {
+    if (dash is Map && _currentShift?.id == shift.id && _currentOutlet.id == outletId) {
       _serverShiftDashboard = dashboardReportFromApi(dash.cast<String, dynamic>());
       notifyListeners();
     }
   }
 
-  /// On-demand server report for an arbitrary date range
-  /// (GET /reports/dashboard?from=…&to=…, admin-only endpoint).
   DashboardStats? _rangeReport;
-  DateTimeRange? _rangeReportKey;
+  String? _rangeReportError;
+  ({String outlet, String? staff, DateTimeRange range, OrderType? orderType})? _rangeReportKey;
+  int _rangeReportRequest = 0;
   bool _rangeReportLoading = false;
-  DashboardStats? get serverRangeReport => _rangeReport;
-  DateTimeRange? get rangeReportKey => _rangeReportKey;
-  bool get rangeReportLoading => _rangeReportLoading;
 
-  /// Fetches outlet-wide stats for [range]. Always refetches: the cached
-  /// report stays on screen while loading, but a same-day key must not pin
-  /// stale numbers (sales made after the first fetch would never appear).
-  /// No-op when offline, non-admin (endpoint is admin-gated) or already loading.
-  Future<void> fetchRangeReport(DateTimeRange range) async {
+  ({String outlet, String? staff, DateTimeRange range, OrderType? orderType})
+      _reportSelection(DateTimeRange range, OrderType? orderType) => (
+        outlet: _currentOutlet.id,
+        staff: _currentStaff?.id,
+        range: range,
+        orderType: orderType,
+      );
+
+  DashboardStats? rangeReportFor(DateTimeRange range, OrderType? orderType) =>
+      _rangeReportKey == _reportSelection(range, orderType) ? _rangeReport : null;
+
+  String? rangeReportErrorFor(DateTimeRange range, OrderType? orderType) =>
+      _rangeReportKey == _reportSelection(range, orderType) ? _rangeReportError : null;
+
+  /// New selections supersede in-flight reads. Never answer a filtered
+  /// request with the unfiltered data returned by an older server.
+  Future<void> fetchRangeReport(DateTimeRange range, {OrderType? orderType}) async {
     if (!apiEnabled || _api == null) return;
-    if (_currentStaff?.role != StaffRole.admin) return;
-    if (_rangeReportLoading) return;
+    final key = _reportSelection(range, orderType);
+    if (_rangeReportLoading && _rangeReportKey == key) return;
+    final request = ++_rangeReportRequest;
+    bool isCurrent() =>
+        request == _rangeReportRequest && key == _reportSelection(range, orderType);
+    _rangeReportKey = key;
+    _rangeReport = null;
+    _rangeReportError = null;
+    _rangeReportLoading = false;
+    if (_currentStaff?.role != StaffRole.admin) {
+      _rangeReportError = 'Sign in as an admin to load this report.';
+      notifyListeners();
+      return;
+    }
     _rangeReportLoading = true;
     notifyListeners();
     try {
@@ -3169,19 +3434,33 @@ class PosProvider extends ChangeNotifier {
       // time zone (inclusive of the end date).
       String ymd(DateTime d) =>
           '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+      final type = orderType == null ? null : orderTypeToApi(orderType);
       final q = {
-        'outlet_id': _currentOutlet.id,
+        'outlet_id': key.outlet,
         'from': ymd(range.start),
         'to': ymd(range.end),
+        'order_type': ?type,
       };
-      final rep = await _tryRead('/api/v1/reports/dashboard', q);
-      if (rep is Map) {
+      final rep = await _api!.request('GET', '/api/v1/reports/dashboard', query: q);
+      if (!isCurrent()) return;
+      if (rep is Map && rep['order_type'] == type) {
         _rangeReport = dashboardReportFromApi(rep.cast<String, dynamic>());
-        _rangeReportKey = range;
+      } else {
+        _rangeReportError = 'The server did not return this report selection. Try again.';
       }
+    } on ApiException catch (e) {
+      if (isCurrent()) {
+        _rangeReportError = e.message.isEmpty ? 'Could not load this report.' : e.message;
+      }
+    } on NetworkException {
+      if (isCurrent()) _rangeReportError = 'Cannot reach the server. Try again when online.';
+    } on FormatException {
+      if (isCurrent()) _rangeReportError = 'The server returned an invalid report. Try again.';
     } finally {
-      _rangeReportLoading = false;
-      notifyListeners();
+      if (request == _rangeReportRequest) {
+        _rangeReportLoading = false;
+        if (isCurrent()) notifyListeners();
+      }
     }
   }
 
@@ -3864,9 +4143,10 @@ class PosProvider extends ChangeNotifier {
     return const [];
   }
 
-  /// FR-I1: server-side stock adjustment audit log.
-  Future<List<Map<String, dynamic>>> fetchStockAdjustments() async {
-    if (!apiEnabled || _api == null || !_sync!.online) return const [];
+  /// FR-I1: server-side stock adjustment audit log; null when unavailable,
+  /// an empty list when the server confirms there are no adjustments.
+  Future<List<Map<String, dynamic>>?> fetchStockAdjustments() async {
+    if (!apiEnabled || _api == null) return null;
     try {
       final data = await _api!.request(
         'GET', '/api/v1/inventory/adjustments',
@@ -3877,35 +4157,48 @@ class PosProvider extends ChangeNotifier {
       }
     } on ApiException catch (e) {
       _lastSyncError = e.message;
-    } on NetworkException catch (_) {
-      // Offline: the log simply isn't available right now.
+    } on NetworkException {
+      // The log isn't available right now.
+    } on FormatException {
+      // An unreadable response is not an empty log.
     }
-    return const [];
+    return null;
   }
 
   /// FR-R3: Z-report straight from the server for a closed shift
   /// (local shift id is translated through the sync id map).
-  Future<Map<String, dynamic>?> fetchZReport(String localShiftId) async {
+  Future<Shift?> fetchZReport(String localShiftId) async {
     if (!apiEnabled || _api == null || !_sync!.online) return null;
     final id = _serverIdFor(localShiftId);
     if (id == null) return null;
     try {
       final data = await _api!.request('GET', '/api/v1/reports/shift/$id/zreport',
           query: {'outlet_id': _currentOutlet.id});
-      return data is Map ? data.cast<String, dynamic>() : null;
+      if (data is! Map || data['shift'] is! Map) return null;
+      final raw = data['shift'] as Map;
+      if (raw['id'] != id ||
+          raw['status'] != 'closed' ||
+          raw['closed_at'] == null ||
+          raw['counted_paise'] is! num) {
+        return null;
+      }
+      final shift = shiftFromApi(raw.cast<String, dynamic>());
+      return shift.closedAt != null ? shift : null;
     } on ApiException catch (_) {
       return null;
     } on NetworkException catch (_) {
+      return null;
+    } on FormatException {
       return null;
     }
   }
 
   /// Prints the Z-report on the billing printer. False with [printerError]
   /// set when no printer is configured or printing fails.
-  Future<bool> printZReport(Shift shift, {Map<String, dynamic>? server}) async {
+  Future<bool> printZReport(Shift shift) async {
     try {
       await _effectivePrinter.send(
-          buildZReportBytes(shift, _settings, server: server, columns: _billingColumns));
+          buildZReportBytes(shift, _settings, columns: _billingColumns));
       _printerError = null;
       notifyListeners();
       return true;
@@ -3965,6 +4258,217 @@ class PosProvider extends ChangeNotifier {
     return ok;
   }
 
+
+  // ---- Daily close / counter rush / offline drafts ----
+
+  final OrderDraftStore _orderDraftStore = const OrderDraftStore();
+  KitchenPaperJournal? _kitchenPaper;
+
+  Future<KitchenPaperJournal> _paperJournal() async {
+    final existing = _kitchenPaper;
+    if (existing != null) return existing;
+    final prefs = await SharedPreferences.getInstance();
+    return _kitchenPaper = KitchenPaperJournal(prefs);
+  }
+
+  List<String> get kitchenPaperScope => [
+        _tenant?.orgId ?? '',
+        _currentOutlet.id,
+        kitchenPrinterConfig.encode(),
+      ];
+
+  Future<DailyCloseReport> fetchDailyClose({DateTime? day}) async {
+    if (!apiEnabled || _api == null) {
+      throw Exception('Daily close needs a live server connection.');
+    }
+    final query = <String, String>{'outlet_id': _currentOutlet.id};
+    if (day != null) {
+      query['date'] =
+          '${day.year.toString().padLeft(4, '0')}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
+    }
+    try {
+      final raw = await _api!.request('GET', '/api/v1/reports/daily-close', query: query);
+      if (raw is! Map) throw Exception('Unexpected daily close response.');
+      return DailyCloseReport.fromJson(raw.cast<String, dynamic>());
+    } on ApiException catch (e) {
+      throw Exception(e.message);
+    } on NetworkException {
+      throw Exception('Server unreachable. Try again when connected.');
+    }
+  }
+
+  Future<({List<CounterTicket> tickets, DateTime serverTime})> fetchCounterTickets() async {
+    if (!apiEnabled || _api == null) {
+      throw Exception('Counter rush needs a live server connection.');
+    }
+    try {
+      final raw = await _api!.request('GET', '/api/v1/counter/tickets',
+          query: {'outlet_id': _currentOutlet.id});
+      if (raw is! Map) throw Exception('Unexpected counter response.');
+      final tickets = ((raw['tickets'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((t) => CounterTicket.fromJson(t.cast<String, dynamic>()))
+          .toList(growable: false);
+      final serverTime = DateTime.parse(raw['server_time'].toString());
+      return (tickets: tickets, serverTime: serverTime);
+    } on ApiException catch (e) {
+      throw Exception(e.message);
+    } on NetworkException {
+      throw Exception('Server unreachable. Try again when connected.');
+    }
+  }
+
+  Future<void> setCounterTicketStatus(String orderId, String status) async {
+    if (!apiEnabled || _api == null) {
+      throw Exception('Counter updates need a live server connection.');
+    }
+    try {
+      await _api!.request(
+        'POST',
+        '/api/v1/counter/tickets/${Uri.encodeComponent(orderId)}',
+        body: {'status': status},
+        query: {'outlet_id': _currentOutlet.id},
+      );
+    } on ApiException catch (e) {
+      throw Exception(e.message);
+    } on NetworkException {
+      throw Exception('Server unreachable. Check the ticket before retrying.');
+    }
+  }
+
+  Future<String> createCounterDisplayUrl() async {
+    if (!apiEnabled || _api == null) {
+      throw Exception('Ready display needs a live server connection.');
+    }
+    try {
+      final raw = await _api!.request(
+        'POST',
+        '/api/v1/counter/display',
+        body: const {},
+        query: {'outlet_id': _currentOutlet.id},
+      );
+      if (raw is! Map || raw['path'] is! String) {
+        throw Exception('Could not create a Ready display link.');
+      }
+      return '${_api!.baseUrl}${raw['path']}';
+    } on ApiException catch (e) {
+      throw Exception(e.message);
+    } on NetworkException {
+      throw Exception('Server unreachable. Try again when connected.');
+    }
+  }
+
+  Future<OrderDraft> loadOfflineDraft() async {
+    final scope = _intentScope;
+    if (scope == null) return const OrderDraft();
+    try {
+      return await _orderDraftStore.read(scope);
+    } on FormatException {
+      return const OrderDraft();
+    }
+  }
+
+  Future<void> saveOfflineDraft(OrderDraft draft) async {
+    final scope = _intentScope;
+    if (scope == null) {
+      throw Exception('Sign in before saving an offline draft.');
+    }
+    await _orderDraftStore.write(scope, draft);
+  }
+
+  Future<RestaurantOrder> submitOfflineDraft(OrderDraft draft) async {
+    final scope = _intentScope;
+    final api = _api;
+    if (!apiEnabled || api == null || scope == null) {
+      throw Exception('Reconnect and stay signed in before submitting a draft.');
+    }
+    if (draft.lines.isEmpty) {
+      throw Exception('Add at least one item before submitting.');
+    }
+    var working = draft.attempt == null ? draft.beginSubmission() : draft;
+    await _orderDraftStore.write(scope, working);
+
+    Future<RestaurantOrder> finish(Map<String, dynamic> data) async {
+      await _orderDraftStore.write(scope, const OrderDraft());
+      _upsertServerOrder(data);
+      notifyListeners();
+      final order = _orders.where((o) => o.id == data['id']?.toString()).firstOrNull;
+      if (order == null) {
+        throw Exception('Order was created but could not be opened here. Check Running Orders.');
+      }
+      openRunningOrder(order);
+      return order;
+    }
+
+    Future<RestaurantOrder?> resolve() async {
+      final raw = await api.request(
+        'POST',
+        '/api/v1/order-drafts/resolve',
+        body: const {},
+        query: {'outlet_id': scope.outletId},
+        idempotencyKey: working.attempt,
+      );
+      if (raw is Map && raw['status'] == 'applied' && raw['data'] is Map) {
+        return await finish((raw['data'] as Map).cast<String, dynamic>());
+      }
+      return null;
+    }
+
+    try {
+      final created = await api.request(
+        'POST',
+        '/api/v1/order-drafts/submit',
+        body: {'lines': working.lines.map((l) => l.request).toList()},
+        query: {'outlet_id': scope.outletId},
+        idempotencyKey: working.attempt,
+      );
+      if (created is! Map) throw Exception('Unexpected draft submit response.');
+      return await finish(created.cast<String, dynamic>());
+    } on ApiException catch (e) {
+      if (e.code == 'intent_resolved') {
+        final recovered = await resolve();
+        if (recovered != null) return recovered;
+      }
+      if (e.code == 'draft_price_changed' ||
+          e.code == 'draft_item_options' ||
+          e.code == 'item_unavailable' ||
+          e.code == 'invalid_draft' ||
+          e.code == 'invalid_draft_line') {
+        working = OrderDraft(lines: working.lines);
+        await _orderDraftStore.write(scope, working);
+      }
+      throw Exception(e.message);
+    } on NetworkException {
+      try {
+        final recovered = await resolve();
+        if (recovered != null) return recovered;
+      } catch (_) {}
+      throw Exception(
+          'Submit did not confirm. The draft is kept — check Running Orders before trying again.');
+    }
+  }
+
+  Future<bool> printStationTest(PrinterStation station) async {
+    final adapter = station == PrinterStation.kitchen ? _kitchenPrinter : _effectivePrinter;
+    final columns = station == PrinterStation.kitchen
+        ? kitchenPrinterConfig.columns
+        : _billingColumns;
+    try {
+      await adapter.send(buildTestPageBytes(
+        columns: columns,
+        station: station.label,
+        outlet: _currentOutlet.name,
+      ));
+      _printerError = null;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _printerError = friendlyPrintError(adapter.name, e);
+      notifyListeners();
+      return false;
+    }
+  }
+
   // ---- Printing (P5.1: ESC/POS hooks) ----
 
   // Bluetooth, BLE, USB, built-in and system printers belong to this device,
@@ -3974,6 +4478,8 @@ class PosProvider extends ChangeNotifier {
   static const _kDeviceKitchenPrinter = 'foodpos.printer.kitchen';
   String _deviceBillingPrinter = '';
   String _deviceKitchenPrinter = '';
+  String get _printOutletScope =>
+      '${_tenant?.orgId ?? ''}:${_currentOutlet.id}';
 
   Future<void> _loadDevicePrinters() async {
     try {
@@ -4031,7 +4537,7 @@ class PosProvider extends ChangeNotifier {
     }
   }
 
-  PrinterAdapter get _effectivePrinter => _printer ?? printerFromConfig(billingPrinterConfig);
+  PrinterAdapter get _effectivePrinter => _printer ?? _printerFactory(billingPrinterConfig);
   int get _billingColumns => billingPrinterConfig.columns;
 
   /// The resolved printer for the current settings (None when unconfigured) —
@@ -4042,18 +4548,7 @@ class PosProvider extends ChangeNotifier {
   }
 
   /// Sends a small test page so staff can verify the printer connection.
-  Future<bool> printTestPage() async {
-    try {
-      await _effectivePrinter.send(buildTestPageBytes(columns: _billingColumns));
-      _printerError = null;
-      notifyListeners();
-      return true;
-    } catch (e) {
-      _printerError = friendlyPrintError(_effectivePrinter.name, e);
-      notifyListeners();
-      return false;
-    }
-  }
+  Future<bool> printTestPage() => printStationTest(PrinterStation.billing);
 
   /// Auto-prints the bill at payment. Silent when no printer is set up (a
   /// terminal without a printer is a valid setup); real failures surface.
@@ -4082,35 +4577,65 @@ class PosProvider extends ChangeNotifier {
     }
   }
 
-  PrinterAdapter get _kitchenPrinter => printerFromConfig(kitchenPrinterConfig);
+  PrinterAdapter get _kitchenPrinter =>
+      kitchenPrinterConfig.isConfigured ? _printerFactory(kitchenPrinterConfig) : (_printer ?? NullPrinter());
 
-  /// Why the most recent KOT did not print (null when it printed or is still
-  /// sending). Unlike bills, auto-print KOT is on by default, so a missing
-  /// printer is a misconfiguration the kitchen would otherwise never notice.
-  String? _kotPrintError;
-  String? get kotPrintError => _kotPrintError;
+  final Set<String> _printingKots = {};
+  final Map<String, String> _kotPrintResults = {};
+
+  bool kotPrinting(String id) => _printingKots.contains(id);
+  String kotPrintMessage(String id) => kotPrinting(id)
+      ? 'Sending to the kitchen printer…'
+      : _kotPrintResults[id] ??
+          'No print confirmed on this device. Reprint only if a copy is needed.';
 
   void _printKot(KitchenOrderTicket kot) {
-    _kotPrintError = null;
     if (!apiEnabled || !_settings.autoPrintKOT) return;
-    unawaited(reprintKot(kot));
+    unawaited(_sendKotToPrinter(kot, reprint: false));
   }
 
   /// Sends a KOT to the kitchen printer (billing printer as fallback).
-  /// Returns false with [kotPrintError] set when it did not print.
-  Future<bool> reprintKot(KitchenOrderTicket kot) async {
-    final printer = _kitchenPrinter;
-    try {
-      await printer.send(buildKotBytes(kot, _settings, columns: kitchenPrinterConfig.columns));
-      _kotPrintError = null;
-      notifyListeners();
-      return true;
-    } catch (e) {
-      _kotPrintError = e is PrinterNotConfigured
-          ? 'KOT not printed: no kitchen printer set. Add one in Settings → Printers.'
-          : friendlyPrintError(printer.name, e);
+  Future<bool> reprintKot(KitchenOrderTicket kot) =>
+      _sendKotToPrinter(kot, reprint: true);
+
+  Future<bool> _sendKotToPrinter(KitchenOrderTicket kot, {required bool reprint}) async {
+    if (_printingKots.contains(kot.id)) return false;
+    final ticket = kots.where((k) => k.id == kot.id).firstOrNull;
+    if (ticket == null || ticket.kotNumber.isEmpty) {
+      _kotPrintResults[kot.id] = 'This kitchen ticket has not been confirmed by the server.';
       notifyListeners();
       return false;
+    }
+    if (!ticket.canPrint) {
+      _kotPrintResults[kot.id] = 'This kitchen ticket no longer has items to print.';
+      notifyListeners();
+      return false;
+    }
+    _printingKots.add(ticket.id);
+    notifyListeners();
+    final printer = _kitchenPrinter;
+    final journal = await _paperJournal();
+    final key = KitchenPaperJournal.key(kitchenPaperScope, ticket.id);
+    final revision = KitchenPaperJournal.revision(ticket);
+    try {
+      await journal.save(key, revision, KitchenPaperState.unconfirmed);
+      await printer.send(buildKotBytes(ticket, _settings,
+          columns: kitchenPrinterConfig.columns, reprint: reprint));
+      _kotPrintResults[ticket.id] =
+          'KOT handed to the kitchen printer. Confirm the paper copy if needed.';
+      return true;
+    } catch (e) {
+      try {
+        await journal.save(key, revision, KitchenPaperState.failed);
+      } catch (_) {}
+      _kotPrintResults[ticket.id] = e is PrinterNotConfigured
+          ? 'KOT not printed: no kitchen printer set. Add one in Settings → Printers.'
+          : friendlyPrintError(printer.name, e);
+      return false;
+    } finally {
+      _printingKots.remove(ticket.id);
+      if (_kotPrintResults.length > 200) _kotPrintResults.remove(_kotPrintResults.keys.first);
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -4127,12 +4652,22 @@ class PosProvider extends ChangeNotifier {
   }
 }
 
-/// Outcome of [PosProvider.completePayment]: the paid order, or why the
-/// payment was not saved.
+/// Outcome of a direct payment or explicit status check.
 class PaymentResult {
   final RestaurantOrder? order;
   final String? error;
-  const PaymentResult.ok(RestaurantOrder this.order) : error = null;
-  const PaymentResult.failed(String this.error) : order = null;
+  final bool outcomeUnknown;
+  const PaymentResult.ok(RestaurantOrder this.order) : error = null, outcomeUnknown = false;
+  const PaymentResult.failed(String this.error) : order = null, outcomeUnknown = false;
+  const PaymentResult.unknown(String this.error) : order = null, outcomeUnknown = true;
   bool get ok => order != null;
+}
+
+class KotSendResult {
+  final KitchenOrderTicket? ticket;
+  final OrderIntentStatus status;
+  final String? message;
+
+  const KotSendResult.sent(this.ticket) : status = OrderIntentStatus.applied, message = null;
+  const KotSendResult.notSent(this.status, this.message) : ticket = null;
 }

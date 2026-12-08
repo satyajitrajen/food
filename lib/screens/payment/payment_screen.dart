@@ -42,6 +42,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
   final List<_SplitLeg> _legs = [];
   Customer? _creditCustomer;
   String? _error;
+  String? _orderId;
 
   /// The payment is being saved on the server.
   bool _saving = false;
@@ -49,7 +50,9 @@ class _PaymentScreenState extends State<PaymentScreen> {
   @override
   void initState() {
     super.initState();
-    final total = context.read<PosProvider>().activeOrder?.grandTotal ?? 0.0;
+    final order = context.read<PosProvider>().activeOrder;
+    _orderId = order?.id;
+    final total = order?.grandTotal ?? 0.0;
     _cashReceivedController.text = rupeeInput(total);
   }
 
@@ -74,6 +77,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
   }
 
   Future<void> _collect(PosProvider provider, RestaurantOrder order) async {
+    if (_saving || provider.hasPendingPayment(order.id)) return;
     final total = order.grandTotal;
     setState(() => _error = null);
     // Every sale is booked to an open cash shift (the server refuses
@@ -116,6 +120,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
           paymentMethod: 'Credit',
           amountPaid: total,
           creditCustomerId: customer.id,
+          managerPin: pin,
         );
         break;
       case _Mode.split:
@@ -125,6 +130,10 @@ class _PaymentScreenState extends State<PaymentScreen> {
               (method: l.method.label, amount: _parse(l.amount.text)),
         ];
         final allocated = legs.fold<double>(0, (s, l) => s + l.amount);
+        if (legs.isEmpty) {
+          setState(() => _error = 'Choose a payment method for this bill');
+          return;
+        }
         if ((allocated - total).abs() > 0.005) {
           setState(() => _error = allocated < total
               ? '${formatInr(total - allocated)} is still unallocated'
@@ -141,13 +150,25 @@ class _PaymentScreenState extends State<PaymentScreen> {
     }
     if (!mounted) return;
     setState(() => _saving = true);
-    final result = await pending;
+    _showPaymentResult(await pending);
+  }
+
+  Future<void> _checkPayment(PosProvider provider, String orderId) async {
+    if (_saving) return;
+    setState(() {
+      _error = null;
+      _saving = true;
+    });
+    _showPaymentResult(await provider.recoverPayment(orderId));
+  }
+
+  void _showPaymentResult(PaymentResult result) {
     if (!mounted) return;
     final completed = result.order;
     if (completed == null) {
       setState(() {
         _saving = false;
-        _error = 'Payment not saved: ${result.error}';
+        _error = result.error;
       });
       return;
     }
@@ -160,6 +181,38 @@ class _PaymentScreenState extends State<PaymentScreen> {
   Widget build(BuildContext context) {
     final provider = context.watch<PosProvider>();
     final order = provider.activeOrder;
+    final orderId = _orderId ?? order?.id;
+    if (orderId != null && provider.hasPendingPayment(orderId)) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Bill & Payment')),
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.all(24),
+                children: [
+                  Text(_saving ? 'Checking with the server…' : 'Payment needs confirmation',
+                      style: Theme.of(context).textTheme.titleLarge),
+                  const SizedBox(height: 8),
+                  const Text('Do not ask the guest to pay again. Check whether the original payment was saved.'),
+                  if (_error != null) ...[
+                    const SizedBox(height: 8),
+                    Semantics(liveRegion: true, child: Text(_error!)),
+                  ],
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    onPressed: _saving ? null : () => _checkPayment(provider, orderId),
+                    child: const Text('Check payment status'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     if (order == null && _saving) {
       // Paid: the success screen is about to replace this one.

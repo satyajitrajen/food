@@ -125,11 +125,11 @@ func TestSyncOpContract(t *testing.T) {
 // struct without updating the contract.
 func TestContractModelsCoverPaymentFields(t *testing.T) {
 	var p models.PaymentReq
-	body := []byte(`{"method":"credit","amount_received_paise":0,"customer_id":"c1"}`)
+	body := []byte(`{"method":"credit","amount_received_paise":0,"customer_id":"c1","manager_pin":"123456"}`)
 	if err := httpx.Decode(httptest.NewRequest("POST", "/", bytes.NewReader(body)), &p); err != nil {
 		t.Fatal(err)
 	}
-	if p.CustomerID == nil || *p.CustomerID != "c1" || p.Method != "credit" {
+	if p.CustomerID == nil || *p.CustomerID != "c1" || p.Method != "credit" || p.ManagerPin != "123456" {
 		t.Fatalf("decoded %+v", p)
 	}
 	var d models.CashDenominations

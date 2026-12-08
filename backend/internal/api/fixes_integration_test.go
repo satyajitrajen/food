@@ -534,11 +534,28 @@ func TestPayWithoutShiftAndCredit(t *testing.T) {
 	if code, body := f.call(c, "POST", "/api/v1/orders/"+id+"/pay", map[string]any{"method": "credit"}, ""); code != 400 {
 		t.Fatalf("credit without customer: %d %v", code, body)
 	}
-	if code, body := f.call(c, "POST", "/api/v1/orders/"+id+"/pay", map[string]any{"method": "credit", "customer_id": "c-nope"}, ""); code != 400 {
+	if code, body := f.call(c, "POST", "/api/v1/orders/"+id+"/pay", map[string]any{"method": "credit", "customer_id": "c-nope", "manager_pin": "9999"}, ""); code != 400 {
 		t.Fatalf("credit with unknown customer: %d %v", code, body)
 	}
 	cust := f.must(t, 201, c, "POST", "/api/v1/customers", map[string]any{"name": "Asha", "phone": "9820000000"})
-	o := f.must(t, 200, c, "POST", "/api/v1/orders/"+id+"/pay", map[string]any{"method": "credit", "customer_id": cust["id"]})
+	pay := "/api/v1/orders/" + id + "/pay"
+	req := map[string]any{"method": "credit", "customer_id": cust["id"]}
+	if code, body := f.call(c, "POST", pay, req, ""); code != 403 || errCode(body) != "manager_pin_required" {
+		t.Fatalf("credit without approval: %d %v", code, body)
+	}
+	for _, invalid := range []string{"1234", "999", "99a9", "9999999"} {
+		req["manager_pin"] = invalid
+		if code, body := f.call(c, "POST", pay, req, ""); code != 403 || errCode(body) != "invalid_manager_pin" {
+			t.Fatalf("credit with invalid approval: %d %v", code, body)
+		}
+	}
+	req["splits"] = []map[string]any{{"method": "upi", "amount_paise": 20000}}
+	if code, body := f.call(c, "POST", pay, req, ""); code != 400 || errCode(body) != "invalid_method" {
+		t.Fatalf("credit mixed with other tenders: %d %v", code, body)
+	}
+	delete(req, "splits")
+	req["manager_pin"] = "9999"
+	o := f.must(t, 200, c, "POST", pay, req)
 	if o["payment_method"] != "credit" || o["customer_id"] != cust["id"] {
 		t.Fatalf("credit order = %v", o)
 	}
@@ -550,6 +567,20 @@ func TestPayWithoutShiftAndCredit(t *testing.T) {
 	sh := f.shift(t, c)
 	if num(sh["cash_sales_paise"])+num(sh["upi_sales_paise"])+num(sh["card_sales_paise"]) != 0 {
 		t.Fatalf("credit sale must not hit the drawer: %v", sh)
+	}
+	refundPath := "/api/v1/orders/" + id + "/refund"
+	f.must(t, 400, c, "POST", refundPath, map[string]any{"amount_paise": 2000, "mode": "cash", "manager_pin": "9999"})
+	ref := f.must(t, 200, c, "POST", refundPath, map[string]any{"amount_paise": 2000, "mode": "original", "manager_pin": "9999"})
+	if got := refundAllocations(t, ref); got["credit"] != 2000 || len(got) != 1 {
+		t.Fatalf("credit refund allocations = %v", got)
+	}
+	list = f.must(t, 200, c, "GET", "/api/v1/customers?q=Asha", nil)
+	if got := num(list["customers"].([]any)[0].(map[string]any)["outstanding_paise"]); got != 18000 {
+		t.Fatalf("after refund credit outstanding = %d, want 18000", got)
+	}
+	var leaked int
+	if err := f.e.st.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE entity = ? AND CAST(meta AS TEXT) LIKE '%9999%'`, pay).Scan(&leaked); err != nil || leaked != 0 {
+		t.Fatalf("approval leaked to audit log (%d, %v)", leaked, err)
 	}
 }
 

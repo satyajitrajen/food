@@ -4,6 +4,7 @@ import { PLAN } from '../data/plan';
 import {
   ApiError,
   ConsoleSession,
+  RegisterResult,
   api,
   clearSession,
   downloadInvoicePdf,
@@ -13,11 +14,12 @@ import {
   loginOwner,
   registerOrg,
   resetPassword,
-  saveSession,
   startAutoRenew,
   verifyEmail,
 } from './api';
 import { ConsoleDialog, CopyField, DialogProvider, useDialogs } from './dialog';
+import { DeviceSetup } from './device-setup';
+import { MenuImport } from './menu-import';
 
 // ---- helpers ----
 function fmtInr(paise: number): string {
@@ -113,6 +115,16 @@ const ConsoleRoutes: React.FC = () => {
       return <ResetPasswordPage />;
     case '/console/verify':
       return <VerifyEmailPage />;
+    case '/console/device-setup':
+      if (session?.role !== 'owner') return <LoginPage deviceRecovery={setSession} />;
+      return (
+        <AuthCard title="Device setup" hint="Recover your organization code or owner POS PIN.">
+          {session.accountRole !== 'admin'
+            ? <DeviceSetup key={session.orgId} />
+            : <p className="console-text">Only the primary restaurant owner can access device recovery.</p>}
+          <button type="button" className="console-link" onClick={() => { clearSession(); setSession(null); }}>Sign out</button>
+        </AuthCard>
+      );
   }
   if (!session) {
     return <RedirectToLogin />;
@@ -177,7 +189,7 @@ const AuthCard: React.FC<{ title: string; hint?: React.ReactNode; children: Reac
 );
 
 // ================= Login =================
-const LoginPage: React.FC = () => {
+const LoginPage: React.FC<{ deviceRecovery?: (session: ConsoleSession) => void }> = ({ deviceRecovery }) => {
   const { navigate } = useRouter();
   const [mode, setMode] = useState<'owner' | 'admin'>('owner');
   const [email, setEmail] = useState('');
@@ -190,9 +202,9 @@ const LoginPage: React.FC = () => {
     setBusy(true);
     setError('');
     try {
-      const session = mode === 'owner' ? await loginOwner(email, password) : await loginAdmin(email, password);
-      saveSession(session);
-      navigate('/console');
+      const session = mode === 'owner' || deviceRecovery ? await loginOwner(email, password) : await loginAdmin(email, password);
+      if (deviceRecovery) deviceRecovery(session);
+      else navigate('/console');
     } catch (err) {
       setError(errMessage(err));
     } finally {
@@ -201,11 +213,12 @@ const LoginPage: React.FC = () => {
   };
 
   return (
-    <AuthCard title="Sign in" hint="Manage your restaurant, outlets, staff, and subscription.">
-      <div className="console-tabs" role="group" aria-label="Account type">
+    <AuthCard title={deviceRecovery ? 'Owner sign in for device recovery' : 'Sign in'}
+      hint={deviceRecovery ? 'Use the email and password for your restaurant owner account, not your POS PIN.' : 'Manage your restaurant, outlets, staff, and subscription.'}>
+      {!deviceRecovery && <div className="console-tabs" role="group" aria-label="Account type">
         <button type="button" aria-pressed={mode === 'owner'} className={mode === 'owner' ? 'active' : ''} onClick={() => setMode('owner')}>Restaurant Owner</button>
         <button type="button" aria-pressed={mode === 'admin'} className={mode === 'admin' ? 'active' : ''} onClick={() => setMode('admin')}>Superadmin</button>
-      </div>
+      </div>}
       {error && <div className="console-banner console-banner-error" role="alert">{error}</div>}
       <form className="console-form" onSubmit={submit}>
         <div className="console-field">
@@ -229,7 +242,7 @@ const LoginPage: React.FC = () => {
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
       </form>
-      {mode === 'owner' && (
+      {mode === 'owner' && !deviceRecovery && (
         <p className="console-auth-foot">
           New here?{' '}
           <button type="button" className="console-link" onClick={() => navigate(`/console/register?plan=${PLAN.code}`)}>
@@ -410,7 +423,7 @@ const RegisterPage: React.FC = () => {
   // unknown codes, so never forward an arbitrary query value).
   const [form, setForm] = useState({ org_name: '', owner_name: '', email: '', phone: '', password: '', outlet_name: '', gstin: '', plan_code: PLAN.code as string });
   const [error, setError] = useState('');
-  const [info, setInfo] = useState<Record<string, any> | null>(null);
+  const [info, setInfo] = useState<RegisterResult | null>(null);
   const [busy, setBusy] = useState(false);
 
   const set = (k: string) => (e: React.ChangeEvent<HTMLInputElement>) => setForm((f) => ({ ...f, [k]: e.target.value }));
@@ -420,11 +433,12 @@ const RegisterPage: React.FC = () => {
     setBusy(true);
     setError('');
     try {
-      const data = await registerOrg(form);
-      await loginOwner(form.email, form.password);
-      setInfo(data);
+      setInfo(await registerOrg(form));
+      setForm((f) => ({ ...f, password: '' }));
     } catch (err) {
-      setError(errMessage(err));
+      setError(err instanceof ApiError && err.code === 'email_taken'
+        ? 'An account already exists for this email. Sign in to recover its device setup.'
+        : errMessage(err));
     } finally {
       setBusy(false);
     }
@@ -434,13 +448,17 @@ const RegisterPage: React.FC = () => {
     return (
       <AuthCard title="Welcome to Hishobkr" hint={`Your ${PLAN.trialDays}-day free trial is live. Save these now:`}>
         <div className="console-form">
-          <CopyField label="Organization code (for app setup)" value={String(info.org_code ?? '')} />
-          <CopyField label="Initial POS admin PIN (shown only once)" value={String(info.admin_pin ?? '')} />
-          <div className="console-banner console-banner-info">
-            On your device, open the Hishobkr app and enter the organization code above, then sign in with the admin PIN.
+          <CopyField label="Organization code (for app setup)" value={info.orgCode} />
+          <div className="console-field">
+            <span>Initial owner POS PIN (shown only once)</span>
+            <strong>{info.ownerPIN}</strong>
           </div>
-          <button className="console-btn console-btn-primary console-btn-block" onClick={() => navigate('/console')}>
-            Open my dashboard
+          <div className="console-banner console-banner-info">
+            In the Hishobkr app, enter the organization code, choose your outlet and profile, then sign in with your owner PIN.
+            Keep the PIN private. You can recover the code or reset your PIN in Device setup.
+          </div>
+          <button className="console-btn console-btn-primary console-btn-block" onClick={() => navigate(info.signedIn ? '/console' : '/console/login')}>
+            {info.signedIn ? 'Open my dashboard' : 'Sign in to my dashboard'}
           </button>
         </div>
       </AuthCard>
@@ -530,7 +548,7 @@ const LimitStat: React.FC<{ used: number; max?: number; label: string }> = ({ us
 };
 
 const OwnerPanel: React.FC = () => {
-  const { confirm, notify } = useDialogs();
+  const { confirm } = useDialogs();
   const [data, setData] = useState<OwnerOrg | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -611,29 +629,6 @@ const OwnerPanel: React.FC = () => {
     if (ok) setStaffForm((f) => ({ ...f, name: '', pin: '' }));
   };
 
-  const rotateCode = async () => {
-    const yes = await confirm({
-      title: 'Rotate organization code?',
-      message: 'Devices that are not yet set up will need the new code. Devices already signed in keep working.',
-      confirmLabel: 'Rotate code',
-    });
-    if (!yes) return;
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const res = await api.rotateCode();
-      await notify({
-        title: 'New organization code',
-        message: <CopyField label="Organization code" value={String(res?.org_code ?? '')} />,
-      });
-    } catch (e) {
-      setError(errMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const cancelAtPeriodEnd = async () => {
     const yes = await confirm({
       title: 'Cancel at period end?',
@@ -697,6 +692,12 @@ const OwnerPanel: React.FC = () => {
       </div>
 
       <div className="console-grid">
+        {loadSession()?.accountRole !== 'admin' && (
+          <section className="console-card" aria-labelledby="device-setup-title">
+            <h2 className="console-section-title" id="device-setup-title">Device setup</h2>
+            <DeviceSetup />
+          </section>
+        )}
         <section className="console-card" aria-labelledby="outlets-title">
           <div className="console-row" style={{ justifyContent: 'space-between' }}>
             <h2 className="console-section-title" id="outlets-title">Outlets</h2>
@@ -743,6 +744,9 @@ const OwnerPanel: React.FC = () => {
           </div>
         </section>
 
+        {loadSession()?.accountRole !== 'admin' && data.outlets.length > 0 && (
+          <MenuImport outlets={data.outlets} />
+        )}
         <section className="console-card" aria-labelledby="staff-title">
           <h2 className="console-section-title" id="staff-title">Staff (PIN login)</h2>
           {staffFull ? (
@@ -867,17 +871,7 @@ const OwnerPanel: React.FC = () => {
 
         <section className="console-card" aria-labelledby="settings-title">
           <h2 className="console-section-title" id="settings-title">Organization settings</h2>
-          <div className="console-form">
-            <CopyField label="Org ID (for support requests)" value={String(org.id ?? '')} />
-            <div>
-              <button type="button" className="console-btn console-btn-ghost console-btn-sm" disabled={busy} onClick={rotateCode}>
-                Rotate organization code
-              </button>
-              <p className="console-help" style={{ marginTop: 6 }}>
-                Issue a new code for setting up devices if the old one was shared too widely.
-              </p>
-            </div>
-          </div>
+          <CopyField label="Org ID (for support requests)" value={String(org.id ?? '')} />
         </section>
       </div>
     </div>

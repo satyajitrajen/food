@@ -22,6 +22,9 @@ import 'customer_menu_qr_screen.dart';
 import '../../widgets/staff_avatar.dart';
 import 'my_profile_screen.dart';
 import '../settings/dining_sections_screen.dart';
+import '../reports/daily_close_screen.dart';
+import '../counter/counter_rush_screen.dart';
+import '../drafts/offline_order_draft_screen.dart';
 
 /// Secondary operations hub. Tiles are filtered by role — Admin sees the
 /// overall revenue area (Reports) that Manager/Cashier cannot, and back-office
@@ -133,6 +136,26 @@ class MoreHubScreen extends StatelessWidget {
           bgColor: AppColors.primaryGreenLight,
           screen: const CustomerMenuQrScreen(),
         ),
+      if (isOps || isWaiter)
+        _tile(
+          context: context,
+          title: 'Counter rush',
+          subtitle: 'Quick takeaway, pickup tokens, ticket age & guest Ready display',
+          icon: Icons.bolt_outlined,
+          color: AppColors.saffronAmber,
+          bgColor: AppColors.saffronAmberBg,
+          screen: const CounterRushScreen(),
+        ),
+      if (isOps || isWaiter)
+        _tile(
+          context: context,
+          title: 'Offline order draft',
+          subtitle: 'Save a takeaway draft when the connection drops',
+          icon: Icons.cloud_off_outlined,
+          color: AppColors.infoBlue,
+          bgColor: AppColors.infoBlueBg,
+          screen: const OfflineOrderDraftScreen(),
+        ),
       if (isOps)
         _tile(
           context: context,
@@ -144,6 +167,16 @@ class MoreHubScreen extends StatelessWidget {
           screen: const PrinterStatusScreen(),
         ),
       // Overall revenue analytics — Admin only.
+      if (isAdmin)
+        _tile(
+          context: context,
+          title: 'Owner daily close',
+          subtitle: 'Gross/net sales, refunds by method, cash variance & open bills export',
+          icon: Icons.summarize_outlined,
+          color: AppColors.vegGreen,
+          bgColor: AppColors.vegGreenBg,
+          screen: const DailyCloseScreen(),
+        ),
       if (isAdmin)
         _tile(
           context: context,
