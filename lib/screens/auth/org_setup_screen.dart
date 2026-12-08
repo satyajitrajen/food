@@ -4,11 +4,12 @@ import 'package:provider/provider.dart';
 import '../../core/api/api_client.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/pos_provider.dart';
+import 'device_recovery_link.dart';
 import 'org_registration_screen.dart';
 import 'pin_login_screen.dart';
 
 /// First-run terminal setup for SaaS terminals: binds this device to an
-/// organization via its join code (from the owner's welcome e-mail / console),
+/// organization via its join code (from the owner's console),
 /// then loads that org's outlets + staff for PIN login.
 class OrgSetupScreen extends StatefulWidget {
   /// When true this replaces the currently bound tenant (change-org flow).
@@ -49,9 +50,13 @@ class _OrgSetupScreenState extends State<OrgSetupScreen> {
         MaterialPageRoute(builder: (_) => const PinLoginScreen()),
       );
     } on ApiException catch (e) {
-      _fail(e.message);
-    } on NetworkException catch (e) {
-      _fail('Cannot reach the server: ${e.message}');
+      _fail(
+        e.code == 'invalid_org_code'
+            ? 'This code is not active. Ask the owner for the current code.'
+            : e.message,
+      );
+    } on NetworkException {
+      _fail('Cannot reach the server. Check your connection and try again.');
     } on FormatException catch (e) {
       _fail(e.message);
     } catch (_) {
@@ -93,9 +98,13 @@ class _OrgSetupScreenState extends State<OrgSetupScreen> {
                   const SizedBox(height: 6),
                   const Text(
                     'Enter your organization code to set up this device.\n'
-                    'It is shown in your welcome e-mail and the owner console.',
+                    'Ask your restaurant owner for the code in their owner console.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: AppColors.textMuted, fontSize: 13, height: 1.4),
+                    style: TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 13,
+                      height: 1.4,
+                    ),
                   ),
                   const SizedBox(height: 20),
                   TextField(
@@ -104,12 +113,18 @@ class _OrgSetupScreenState extends State<OrgSetupScreen> {
                     autocorrect: false,
                     enabled: !_busy,
                     maxLength: 20,
-                    inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9-]'))],
+                    inputFormatters: [
+                      FilteringTextInputFormatter.allow(
+                        RegExp(r'[A-Za-z0-9-]'),
+                      ),
+                    ],
                     decoration: InputDecoration(
                       labelText: 'Organization code',
-                      hintText: 'e.g. ABCD-1234',
+                      hintText: 'e.g. ABCD2345',
                       prefixIcon: const Icon(Icons.business_outlined, size: 20),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                       errorText: _error,
                       counterText: '',
                     ),
@@ -120,24 +135,45 @@ class _OrgSetupScreenState extends State<OrgSetupScreen> {
                     width: double.infinity,
                     height: 50,
                     child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(backgroundColor: AppColors.primaryGreen),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primaryGreen,
+                      ),
                       onPressed: _busy ? null : _continue,
                       child: _busy
                           ? const SizedBox(
-                              width: 20, height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                          : const Text('Continue',
-                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text(
+                              'Continue',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 16,
+                              ),
+                            ),
                     ),
                   ),
+                  if (!_busy)
+                    DeviceRecoveryLink(
+                      apiBaseUrl: context.read<PosProvider>().apiBaseUrl,
+                    ),
                   const SizedBox(height: 12),
                   Row(
                     children: const [
                       Expanded(child: Divider()),
                       Padding(
                         padding: EdgeInsets.symmetric(horizontal: 12),
-                        child: Text('or',
-                            style: TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                        child: Text(
+                          'or',
+                          style: TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
                       ),
                       Expanded(child: Divider()),
                     ],
@@ -148,14 +184,20 @@ class _OrgSetupScreenState extends State<OrgSetupScreen> {
                     height: 50,
                     child: OutlinedButton.icon(
                       icon: const Icon(Icons.add_business_outlined, size: 20),
-                      label: const Text('Create new organization',
-                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                      label: const Text(
+                        'Create new organization',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
                       onPressed: _busy
                           ? null
                           : () {
                               Navigator.of(context).push(
                                 MaterialPageRoute(
-                                    builder: (_) => const OrgRegistrationScreen()),
+                                  builder: (_) => const OrgRegistrationScreen(),
+                                ),
                               );
                             },
                     ),

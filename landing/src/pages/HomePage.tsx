@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bluetooth,
   ChefHat,
+  Cloud,
   Globe,
   Mail,
   Monitor,
@@ -14,7 +15,6 @@ import {
   Smartphone,
   Tablet,
   Usb,
-  WifiOff,
   Check,
   ReceiptText,
   Wallet,
@@ -99,9 +99,9 @@ const RIBBON = ['Fast Billing', 'Kitchen KOTs', 'Table Management', 'Inventory',
 
 const BENEFITS_LEFT = [
   {
-    icon: WifiOff,
-    title: 'Works Offline',
-    text: 'Keep billing when the internet drops. Orders queue on the device and sync on their own once you are back online.',
+    icon: Cloud,
+    title: 'Cloud-Based Billing',
+    text: 'Save orders and bills to your outlet’s account and see updates on connected devices. Taking orders and billing require an internet connection.',
   },
   {
     icon: ChefHat,
@@ -190,7 +190,7 @@ const Hero: React.FC<{ onOpenDemo: () => void }> = ({ onOpenDemo }) => {
         </h1>
         <p>
           Take orders, send KOTs to the kitchen, bill in seconds and see today&apos;s sales, on your phone,
-          tablet or browser. Even when the internet is down.
+          tablet or browser with an internet connection.
         </p>
         <div className="h-hero-cta">
           <button type="button" className="h-btn" onClick={() => navigate(REGISTER_PATH)}>

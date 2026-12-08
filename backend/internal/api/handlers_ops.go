@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"foodpos/backend/internal/httpx"
@@ -67,23 +68,30 @@ func (s *Server) handleOpenShift(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCloseShift(w http.ResponseWriter, r *http.Request) {
+	var req models.ShiftCloseReq
+	if err := httpx.Decode(r, &req); err != nil {
+		httpx.ErrorJSON(w, r, err)
+		return
+	}
+	// Legacy clients cannot identify the shift their count belongs to. Reject
+	// them instead of closing whichever shift happens to be open. Conversely,
+	// the legacy server's strict decoder rejects the new client's shift_id.
+	req.ShiftID = strings.TrimSpace(req.ShiftID)
+	if req.ShiftID == "" {
+		httpx.ErrorJSON(w, r, httpx.NewError(400, "missing_shift_id", "Update the app, then start a new cash count before closing the shift."))
+		return
+	}
+	if req.CountedPaise < 0 {
+		httpx.ErrorJSON(w, r, httpx.ErrInvalidAmount)
+		return
+	}
+	outletID := outletScope(r)
+	if outletID == "" {
+		httpx.ErrorJSON(w, r, httpx.NewError(400, "missing_outlet", "outlet_id is required"))
+		return
+	}
 	s.withIdempotency(w, r, func() (int, any, error) {
-		var req models.ShiftCloseReq
-		if err := httpx.Decode(r, &req); err != nil {
-			return 0, nil, err
-		}
-		if req.CountedPaise < 0 {
-			return 0, nil, httpx.ErrInvalidAmount
-		}
-		outletID := outletScope(r)
-		shift, err := s.Store.GetCurrentShift(r.Context(), outletID)
-		if err != nil {
-			return 0, nil, err
-		}
-		if shift == nil {
-			return 0, nil, httpx.NewError(409, "no_open_shift", "No open shift to close")
-		}
-		closed, err := s.Store.CloseShift(r.Context(), shift.ID, req)
+		closed, err := s.Store.CloseShift(r.Context(), outletID, req)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -434,6 +442,18 @@ func dayBounds(t time.Time, loc *time.Location) (time.Time, time.Time) {
 	return start.UTC(), start.AddDate(0, 0, 1).UTC()
 }
 
+func dashboardOrderType(r *http.Request) (string, error) {
+	values := r.URL.Query()["order_type"]
+	switch {
+	case len(values) == 0:
+		return "", nil
+	case len(values) == 1 && validOrderType(values[0]):
+		return values[0], nil
+	default:
+		return "", httpx.NewError(400, "invalid_order_type", "order_type must be dine_in, takeaway or delivery")
+	}
+}
+
 // handleDashboardReport aggregates orders paid in [from, to) — date-only
 // bounds are outlet-timezone days (to includes its whole day); no range means
 // today in the outlet's timezone. All sums run in SQL.
@@ -441,6 +461,11 @@ func (s *Server) handleDashboardReport(w http.ResponseWriter, r *http.Request) {
 	outletID := outletScope(r)
 	if outletID == "" {
 		httpx.ErrorJSON(w, r, httpx.NewError(400, "missing_outlet", "outlet_id is required"))
+		return
+	}
+	orderType, err := dashboardOrderType(r)
+	if err != nil {
+		httpx.ErrorJSON(w, r, err)
 		return
 	}
 	loc := s.Store.OutletLocation(r.Context(), outletID)
@@ -460,6 +485,7 @@ func (s *Server) handleDashboardReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rep := models.DashboardReport{
+		OrderType:          orderType,
 		SalesByType:        map[string]int64{},
 		SalesByTender:      map[string]int64{},
 		TopCategories:      []models.CategorySales{},

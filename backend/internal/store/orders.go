@@ -333,45 +333,62 @@ func (s *Store) ListOrders(ctx context.Context, f OrderFilter) ([]models.Order, 
 // table, all in one transaction. The claim is a conditional UPDATE, so two
 // terminals racing for the same free table cannot both win.
 func (s *Store) InsertOrder(ctx context.Context, o *models.Order) error {
+	return s.withTx(ctx, func(tx *sql.Tx) error { return s.insertOrderTx(ctx, tx, o) })
+}
+
+// InsertDraftOrder reserves the submit intent, validates the catalog and saves
+// the whole order in one transaction. A lost response can be recovered by key.
+func (s *Store) InsertDraftOrder(ctx context.Context, o *models.Order, prepare func(*sql.Tx) error) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		if o.TableID != nil {
-			res, err := tx.ExecContext(ctx, `UPDATE tables SET status = 'occupied', active_order_id = ?,
+		if err := prepare(tx); err != nil {
+			return err
+		}
+		if err := s.insertOrderTx(ctx, tx, o); err != nil {
+			return err
+		}
+		setOrderIntentResult(ctx, o.ID)
+		return nil
+	})
+}
+
+func (s *Store) insertOrderTx(ctx context.Context, tx *sql.Tx, o *models.Order) error {
+	if o.TableID != nil {
+		res, err := tx.ExecContext(ctx, `UPDATE tables SET status = 'occupied', active_order_id = ?,
 				current_amount = 0, guest_count = ? WHERE id = ? AND outlet_id = ?
 				AND (active_order_id IS NULL OR active_order_id = '')`, o.ID, o.GuestCount, *o.TableID, o.OutletID)
-			if err != nil {
-				return err
-			}
-			if n, _ := res.RowsAffected(); n == 0 {
-				return httpx.ErrTableOccupied
-			}
-		}
-		num, err := s.NextCounter(ctx, tx, o.OutletID, "order")
 		if err != nil {
 			return err
 		}
-		// Display numbering keeps the historical offset (existing outlets
-		// already printed these numbers).
-		o.OrderNumber = fmt.Sprintf("ORD-%d", 1044+num)
-		_, err = tx.ExecContext(ctx, `INSERT INTO orders (id, client_id, outlet_id, order_number, type, status, table_id, table_number,
+		if n, _ := res.RowsAffected(); n == 0 {
+			return httpx.ErrTableOccupied
+		}
+	}
+	num, err := s.NextCounter(ctx, tx, o.OutletID, "order")
+	if err != nil {
+		return err
+	}
+	// Display numbering keeps the historical offset (existing outlets
+	// already printed these numbers).
+	o.OrderNumber = fmt.Sprintf("ORD-%d", 1044+num)
+	_, err = tx.ExecContext(ctx, `INSERT INTO orders (id, client_id, outlet_id, order_number, type, status, table_id, table_number,
 			customer_name, customer_phone, delivery_address, waiter_id, waiter_name, guest_count, order_note,
 			subtotal_paise, discount_percent, discount_paise, discount_reason, tax_percent, is_tax_inclusive, tax_paise,
 			service_paise, service_percent, packaging_paise, delivery_paise, grand_total_paise, idempotency_key, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			o.ID, o.ClientID, o.OutletID, o.OrderNumber, o.Type, o.Status, o.TableID, o.TableNumber,
-			o.CustomerName, o.CustomerPhone, o.DeliveryAddress, o.WaiterID, o.WaiterName, o.GuestCount, o.OrderNote,
-			o.SubtotalPaise, o.DiscountPercent, o.DiscountPaise, o.DiscountReason, o.TaxPercent, b2i(o.IsTaxInclusive), o.TaxPaise,
-			o.ServicePaise, o.ServicePercent, o.PackagingPaise, o.DeliveryPaise, o.GrandTotalPaise, o.IdempotencyKey,
-			TimeStr(o.CreatedAt), TimeStr(o.UpdatedAt))
-		if err != nil {
+		o.ID, o.ClientID, o.OutletID, o.OrderNumber, o.Type, o.Status, o.TableID, o.TableNumber,
+		o.CustomerName, o.CustomerPhone, o.DeliveryAddress, o.WaiterID, o.WaiterName, o.GuestCount, o.OrderNote,
+		o.SubtotalPaise, o.DiscountPercent, o.DiscountPaise, o.DiscountReason, o.TaxPercent, b2i(o.IsTaxInclusive), o.TaxPaise,
+		o.ServicePaise, o.ServicePercent, o.PackagingPaise, o.DeliveryPaise, o.GrandTotalPaise, o.IdempotencyKey,
+		TimeStr(o.CreatedAt), TimeStr(o.UpdatedAt))
+	if err != nil {
+		return err
+	}
+	for i := range o.Items {
+		if err := insertOrderItemTx(ctx, tx, o.ID, &o.Items[i]); err != nil {
 			return err
 		}
-		for i := range o.Items {
-			if err := insertOrderItemTx(ctx, tx, o.ID, &o.Items[i]); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func insertOrderItemTx(ctx context.Context, q Querier, orderID string, it *models.OrderItem) error {
@@ -781,12 +798,12 @@ type PayInput struct {
 // rollup and table release. Nothing is booked unless everything commits.
 func (s *Store) PayOrder(ctx context.Context, in PayInput) error {
 	return s.withTx(ctx, func(tx *sql.Tx) error {
-		var status, outletID, number string
+		var status, outletID, number, orderType string
 		var total int64
 		var tableID, phone, cname sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT status, outlet_id, order_number, grand_total_paise, table_id,
+		err := tx.QueryRowContext(ctx, `SELECT status, outlet_id, order_number, type, grand_total_paise, table_id,
 			customer_phone, customer_name FROM orders WHERE id = ? FOR UPDATE`, in.OrderID).
-			Scan(&status, &outletID, &number, &total, &tableID, &phone, &cname)
+			Scan(&status, &outletID, &number, &orderType, &total, &tableID, &phone, &cname)
 		if err == sql.ErrNoRows {
 			return httpx.ErrNotFound
 		}
@@ -799,8 +816,19 @@ func (s *Store) PayOrder(ctx context.Context, in PayInput) error {
 		if total != in.ExpectedTotal {
 			return ErrOrderChanged
 		}
+		// Only counter takeaway offers explicit checkout without a kitchen ticket.
+		if orderType != "takeaway" {
+			var unsent bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM order_items
+				WHERE order_id = ? AND is_cancelled = 0 AND is_kot_sent = 0)`, in.OrderID).Scan(&unsent); err != nil {
+				return err
+			}
+			if unsent {
+				return httpx.NewError(409, "kot_required", "Send remaining items to the kitchen before checkout.")
+			}
+		}
 		var shiftID string
-		err = tx.QueryRowContext(ctx, `SELECT id FROM shifts WHERE outlet_id = ? AND status = 'open'`, outletID).Scan(&shiftID)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM shifts WHERE outlet_id = ? AND status = 'open' FOR UPDATE`, outletID).Scan(&shiftID)
 		if err == sql.ErrNoRows {
 			return ErrShiftRequired
 		}
@@ -892,15 +920,13 @@ func (s *Store) PayOrder(ctx context.Context, in PayInput) error {
 // ---- Refunds ----
 
 type RefundInput struct {
-	OrderID    string
-	Amount     int64 // 0 with IsFull = everything still refundable
-	IsFull     bool
-	Mode       string
-	Reason     string
-	IsCash     bool // leaves the physical drawer (tender-aware, D-004)
-	CreditNote bool // credit sale refunded to the customer's outstanding
-	StaffID    string
-	StaffName  string
+	OrderID   string
+	Amount    int64 // 0 with IsFull = everything still refundable
+	IsFull    bool
+	Mode      string
+	Reason    string
+	StaffID   string
+	StaffName string
 }
 
 // RefundOrder records a refund in one transaction. The cap is the grand
@@ -911,10 +937,10 @@ func (s *Store) RefundOrder(ctx context.Context, in RefundInput) (*models.Refund
 	err := s.withTx(ctx, func(tx *sql.Tx) error {
 		var status, outletID, number string
 		var total, refunded int64
-		var customerID sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT status, outlet_id, order_number, grand_total_paise, refunded_paise, customer_id
+		var customerID, paymentMethod sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT status, outlet_id, order_number, grand_total_paise, refunded_paise, customer_id, payment_method
 			FROM orders WHERE id = ? FOR UPDATE`, in.OrderID).
-			Scan(&status, &outletID, &number, &total, &refunded, &customerID)
+			Scan(&status, &outletID, &number, &total, &refunded, &customerID, &paymentMethod)
 		if err == sql.ErrNoRows {
 			return httpx.ErrNotFound
 		}
@@ -938,13 +964,37 @@ func (s *Store) RefundOrder(ctx context.Context, in RefundInput) (*models.Refund
 		if amount > remaining {
 			return httpx.NewError(400, "refund_exceeds_total", "Refund exceeds the bill total still refundable")
 		}
-		var shiftID sql.NullString
-		err = tx.QueryRowContext(ctx, `SELECT id FROM shifts WHERE outlet_id = ? AND status = 'open'`, outletID).Scan(&shiftID)
-		if err != nil && err != sql.ErrNoRows {
+		balances, err := refundBalances(ctx, tx, in.OrderID, paymentMethod.String, total, refunded)
+		if err != nil {
 			return err
 		}
-		switch {
-		case in.CreditNote:
+		isCredit := paymentMethod.String == "credit"
+		var allocations []refundAllocation
+		switch in.Mode {
+		case "original":
+			allocations, err = balances.allocateOriginal(amount)
+			if err != nil {
+				return err
+			}
+		case "cash", "upi":
+			if isCredit {
+				return httpx.NewError(400, "invalid_mode", "Credit bills must be refunded to the customer's account")
+			}
+			allocations = balances.consumeOverride(in.Mode, amount)
+		default:
+			return httpx.NewError(400, "invalid_mode", "mode must be cash, upi or original")
+		}
+		payouts := make(tenderBalances)
+		for _, allocation := range allocations {
+			payouts[allocation.Method] += allocation.Paise
+		}
+		cash, digital := payouts["cash"], payouts["upi"]+payouts["card"]
+		if cash+digital+payouts["credit"] != amount {
+			return httpx.NewError(409, "refund_tender_unavailable", "The original tender balances do not cover the refund")
+		}
+
+		var shiftID *string
+		if isCredit {
 			if !customerID.Valid {
 				return httpx.NewError(409, "invalid_state", "Credit order has no customer to credit")
 			}
@@ -957,23 +1007,47 @@ func (s *Store) RefundOrder(ctx context.Context, in RefundInput) (*models.Refund
 				"Refund on "+number, in.StaffID, in.StaffName, TimeStr(Now())); err != nil {
 				return err
 			}
-		case in.IsCash && !shiftID.Valid:
-			return httpx.NewError(409, "shift_required", "Open a shift before a cash refund")
-		case shiftID.Valid:
-			if err := addShiftRefund(ctx, tx, shiftID.String, in.IsCash, amount); err != nil {
+		} else {
+			var id string
+			err := tx.QueryRowContext(ctx, `SELECT id FROM shifts WHERE outlet_id = ? AND status = 'open' FOR UPDATE`, outletID).Scan(&id)
+			if err == sql.ErrNoRows {
+				if cash > 0 {
+					return httpx.NewError(409, "shift_required", "Open a shift before a cash refund")
+				}
+			} else if err != nil {
 				return err
+			} else {
+				shiftID = &id
+				if cash > 0 {
+					if err := addShiftRefund(ctx, tx, id, true, cash); err != nil {
+						return err
+					}
+				}
+				if digital > 0 {
+					if err := addShiftRefund(ctx, tx, id, false, digital); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		ts := Now()
 		r := &models.Refund{ID: NewID("rf"), OutletID: outletID, OrderID: in.OrderID, Amount: amount, Mode: in.Mode,
-			Reason: in.Reason, StaffID: &in.StaffID, StaffName: &in.StaffName, Ts: ts}
-		if shiftID.Valid && !in.CreditNote {
-			r.ShiftID = &shiftID.String
+			Reason: in.Reason, StaffID: &in.StaffID, StaffName: &in.StaffName, ShiftID: shiftID, Ts: ts}
+		for _, method := range refundTenderOrder {
+			if payouts[method] > 0 {
+				r.Allocations = append(r.Allocations, models.PaymentSplit{Method: method, Paise: payouts[method]})
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO refunds (id, outlet_id, order_id, amount_paise, mode, reason, staff_id, staff_name, ts, shift_id)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, r.ID, outletID, in.OrderID, amount, in.Mode, in.Reason,
 			in.StaffID, in.StaffName, TimeStr(ts), r.ShiftID); err != nil {
 			return err
+		}
+		for _, allocation := range allocations {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO refund_allocations (refund_id, source_method, method, amount_paise)
+				VALUES (?, ?, ?, ?)`, r.ID, allocation.source, allocation.Method, allocation.Paise); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE orders SET refunded_paise = refunded_paise + ?,
 			status = CASE WHEN refunded_paise + ? >= grand_total_paise THEN 'refunded' ELSE status END,
@@ -1145,6 +1219,7 @@ func (s *Store) FireKOT(ctx context.Context, orderID string, build func(o *model
 				return err
 			}
 		}
+		setOrderIntentResult(ctx, kot.ID)
 		return nil
 	})
 	return kot, err

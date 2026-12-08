@@ -15,7 +15,8 @@ class ApiException implements Exception {
   String toString() => '$code: $message';
 }
 
-/// The server could not be reached at all (offline, timeout, DNS, ...).
+/// No reliable HTTP response arrived. This does not tell us whether a write
+/// reached the server or committed.
 class NetworkException implements Exception {
   final String message;
   NetworkException(this.message);
@@ -67,10 +68,11 @@ class ApiClient {
     Map<String, String>? query,
     bool auth = true,
     String? token,
+    bool retryAuth = true,
     Duration timeout = const Duration(seconds: 8),
   }) async {
     return _send(method, path, body, idempotencyKey, query, auth, timeout,
-        token: token);
+        token: token, retryAuth: retryAuth);
   }
 
   Future<dynamic> _send(
@@ -83,6 +85,7 @@ class ApiClient {
     Duration timeout, {
     bool retried = false,
     String? token,
+    bool retryAuth = true,
   }) async {
     final uri = _uri(path, query);
     final headers = _headers(token);
@@ -102,7 +105,7 @@ class ApiClient {
       throw NetworkException('Network unreachable: $path');
     }
 
-    if (res.statusCode == 401 && auth && token == null && session != null && !retried) {
+    if (res.statusCode == 401 && retryAuth && auth && token == null && session != null && !retried) {
       final refreshed = await refreshSession();
       if (refreshed) {
         return _send(method, path, body, idempotencyKey, query, auth, timeout,

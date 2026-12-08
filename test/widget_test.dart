@@ -150,7 +150,7 @@ void main() {
       expect(find.text('₹500'), findsOneWidget);
       expect(find.text('₹0'), findsWidgets);
 
-      await provider.closeShift(actualCash: 500);
+      await provider.closeShift(shiftId: provider.currentShift!.id, actualCash: 500);
       await tester.pump();
 
       // Shift closed → dashboard hands over clean.
@@ -375,6 +375,7 @@ void main() {
       );
 
       provider.closeShift(
+        shiftId: provider.currentShift!.id,
         actualCash: expectedCash,
         notes: 'Shift balanced cleanly',
         denominations: closingDenoms,

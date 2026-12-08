@@ -31,13 +31,21 @@ func TestSplitPaymentEcho(t *testing.T) {
 	}
 
 	// Leave the outlet shiftless before opening our own.
-	e.do(t, "POST", "/api/v1/shifts/current/close?outlet_id=out-01", map[string]any{
-		"counted_paise": 0,
-	}, true)
-	if code, body := e.do(t, "POST", "/api/v1/shifts/open?outlet_id=out-01", map[string]any{
+	if _, current := e.do(t, "GET", "/api/v1/shifts/current?outlet_id=out-01", nil, true); current["shift"] != nil {
+		e.do(t, "POST", "/api/v1/shifts/current/close?outlet_id=out-01", map[string]any{
+			"shift_id": current["shift"].(map[string]any)["id"], "counted_paise": 0,
+		}, true)
+	}
+	code, body = e.do(t, "POST", "/api/v1/shifts/open?outlet_id=out-01", map[string]any{
 		"opening_paise": 0,
-	}, true); code != 201 {
+	}, true)
+	if code != 201 {
 		t.Fatalf("shift open failed: %d %v", code, body)
+	}
+	shiftID := body["id"]
+
+	if code, body := e.do(t, "POST", "/api/v1/orders/"+orderID+"/kot", map[string]any{}, true); code != 201 {
+		t.Fatalf("fire KOT failed: %d %v", code, body)
 	}
 
 	code, body = e.do(t, "POST", "/api/v1/orders/"+orderID+"/pay", map[string]any{
@@ -82,6 +90,7 @@ func TestSplitPaymentEcho(t *testing.T) {
 
 	// Leave the outlet shiftless for later tests.
 	if code, body := e.do(t, "POST", "/api/v1/shifts/current/close?outlet_id=out-01", map[string]any{
+		"shift_id":      shiftID,
 		"counted_paise": 0,
 	}, true); code != 200 {
 		t.Fatalf("close shift failed: %d %v", code, body)

@@ -13,6 +13,7 @@ export interface ConsoleSession {
   role: ConsoleRole;
   name: string;
   email: string;
+  accountRole?: 'owner' | 'admin';
   orgId?: string;
   orgName?: string;
 }
@@ -45,8 +46,8 @@ async function request(
     /* empty body */
   }
   if (res.status === 401 && opts.token && !opts.retry) {
-    const refreshed = await refreshTokens();
-    if (refreshed) return request(path, { ...opts, retry: true });
+    const refreshed = await refreshTokens(opts.token);
+    if (refreshed) return request(path, { ...opts, token: refreshed, retry: true });
   }
   if (!res.ok) {
     const err = data?.error ?? {};
@@ -77,27 +78,28 @@ export function clearSession() {
   localStorage.removeItem(SESSION_KEY);
 }
 
-async function refreshTokens(): Promise<boolean> {
+async function refreshTokens(previousToken: string): Promise<string | null> {
   const session = loadSession();
-  if (!session) return false;
+  if (!session || session.token !== previousToken) return null;
   try {
     const data = await request(
       session.role === 'admin' ? '/api/v1/admin/refresh' : '/api/v1/auth/account/refresh',
       { method: 'POST', body: { refresh_token: session.refresh } },
     );
     if (data && data.token && data.refresh_token) {
+      if (loadSession()?.token !== previousToken) return null;
       saveSession({
         ...session,
         token: data.token,
         refresh: data.refresh_token,
       });
-      return true;
+      return String(data.token);
     }
   } catch {
     /* fall through */
   }
-  clearSession();
-  return false;
+  if (loadSession()?.token === previousToken) clearSession();
+  return null;
 }
 
 // ---- auth ----
@@ -111,6 +113,7 @@ export async function loginOwner(email: string, password: string): Promise<Conso
     token: data.token,
     refresh: data.refresh_token,
     role: 'owner',
+    accountRole: data.account?.role,
     name: data.account?.name ?? email,
     email,
     orgId: String(org.id ?? ''),
@@ -169,8 +172,33 @@ export async function createLead(payload: LeadPayload): Promise<{ id: string }> 
   return request('/api/v1/leads', { method: 'POST', body: payload });
 }
 
-export async function registerOrg(payload: RegisterPayload): Promise<any> {
-  return request('/api/v1/auth/register', { method: 'POST', body: payload });
+export interface RegisterResult {
+  orgCode: string;
+  ownerPIN: string;
+  signedIn: boolean;
+}
+
+export async function registerOrg(payload: RegisterPayload): Promise<RegisterResult> {
+  const data = await request('/api/v1/auth/register', { method: 'POST', body: payload });
+  let signedIn = false;
+  if (data.token && data.refresh_token) {
+    try {
+      saveSession({
+        token: data.token,
+        refresh: data.refresh_token,
+        role: 'owner',
+        accountRole: 'owner',
+        name: payload.owner_name.trim(),
+        email: payload.email.trim().toLowerCase(),
+        orgId: data.org?.id,
+        orgName: data.org?.name,
+      });
+      signedIn = true;
+    } catch {
+      // Registration is complete even if the browser blocks storage.
+    }
+  }
+  return { orgCode: data.org_code, ownerPIN: data.admin_pin, signedIn };
 }
 
 // ---- password reset / e-mail verification (links come from backend mail) ----
@@ -211,6 +239,19 @@ export async function startAutoRenew(): Promise<RazorpaySubscriptionStart> {
 }
 
 // ---- owner APIs ----
+export interface MenuImportResult {
+  preview_token?: string;
+  new: number;
+  skipped: number;
+  rows: {
+    name: string;
+    category: string;
+    price_paise: number;
+    vegetarian: boolean;
+    action: 'add' | 'skip';
+  }[];
+}
+
 export const api = {
   me: () => request('/api/v1/saas/me', { token: sessionToken() }),
   // Lists default to [] so an empty org never renders null.length.
@@ -220,10 +261,20 @@ export const api = {
   },
   createOutlet: (body: Record<string, unknown>) =>
     request('/api/v1/saas/outlets', { method: 'POST', body, token: sessionToken() }),
+  importMenu: (outletId: string, csv: string, previewToken?: string): Promise<MenuImportResult> =>
+    request('/api/v1/saas/menu/import', {
+      method: 'POST', body: { outlet_id: outletId, csv, apply: Boolean(previewToken), preview_token: previewToken }, token: sessionToken(),
+    }),
   createStaff: (body: Record<string, unknown>) =>
     request('/api/v1/saas/staff', { method: 'POST', body, token: sessionToken() }),
+  pairing: (): Promise<{ org_code: string }> =>
+    request('/api/v1/saas/org/pairing', { token: sessionToken() }),
   rotateCode: () =>
     request('/api/v1/saas/org/rotate-code', { method: 'POST', token: sessionToken() }),
+  resetOwnerPIN: (password: string, newPIN: string): Promise<{ reset: boolean }> =>
+    request('/api/v1/saas/org/owner-pin/reset', {
+      method: 'POST', body: { password, new_pin: newPIN }, token: sessionToken(),
+    }),
   cancelSubscription: () =>
     request('/api/v1/saas/subscription/cancel', { method: 'POST', token: sessionToken() }),
 

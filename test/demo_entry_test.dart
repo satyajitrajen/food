@@ -15,7 +15,11 @@ void main() {
     expect(pos.staffList, hasLength(5));
     expect(pos.menuItems, hasLength(3));
     expect(pos.tables, hasLength(3));
-    expect(find.text('Demo admin'), findsOneWidget);
+    final picker = find.textContaining('Choose profile');
+    await tester.ensureVisible(picker);
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Demo admin'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     pos.dispose();
   });

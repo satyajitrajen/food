@@ -58,6 +58,9 @@ List<int> buildReceiptBytes(RestaurantOrder order, RestaurantSettings settings,
   }
   row('CGST (${(order.taxPercent / 2).toStringAsFixed(1)}%)', order.cgst.toStringAsFixed(2));
   row('SGST (${(order.taxPercent / 2).toStringAsFixed(1)}%)', order.sgst.toStringAsFixed(2));
+  if (order.isTaxInclusive && order.computedTax > 0) {
+    b.text('GST included in prices');
+  }
   if (order.serviceCharge > 0) row('Service Charge', order.serviceCharge.toStringAsFixed(2));
   if (order.packagingCharge > 0) row('Packaging', order.packagingCharge.toStringAsFixed(2));
   if (order.deliveryCharge > 0) row('Delivery', order.deliveryCharge.toStringAsFixed(2));
@@ -89,7 +92,7 @@ List<int> buildReceiptBytes(RestaurantOrder order, RestaurantSettings settings,
 
 /// Renders a kitchen order ticket as ESC/POS bytes.
 List<int> buildKotBytes(KitchenOrderTicket kot, RestaurantSettings settings,
-    {int columns = 32}) {
+    {int columns = 32, bool reprint = false}) {
   final b = EscPosBuilder(columns: columns);
   b
     ..align(1)
@@ -97,7 +100,9 @@ List<int> buildKotBytes(KitchenOrderTicket kot, RestaurantSettings settings,
     ..bold(true)
     ..text('K O T')
     ..doubleSize(false)
-    ..text(kot.kotNumber)
+    ..text(kot.kotNumber);
+  if (reprint) b.text('REPRINT');
+  b
     ..bold(false)
     ..align(0)
     ..divider('=')
@@ -105,7 +110,7 @@ List<int> buildKotBytes(KitchenOrderTicket kot, RestaurantSettings settings,
     ..text('Waiter: ${kot.waiterName ?? 'Staff'}')
     ..text('Time: ${kot.createdAt}')
     ..divider('=');
-  for (final item in kot.items.where((i) => !i.isCancelled)) {
+  for (final item in kot.items.where((i) => !i.isCancelled && i.quantity > 0)) {
     b.bold(true).text('${item.quantity} x ${item.displayName}').bold(false);
     for (final m in item.selectedModifiers.where((m) => m.isSelected)) {
       b.text('   + ${m.name}');
@@ -128,8 +133,12 @@ String _typeLabel(dynamic type) {
   return 'DINE-IN';
 }
 
-/// Small connectivity test page (printer status screen).
-List<int> buildTestPageBytes({int columns = 32}) {
+/// Sample receipt with no live sale, payment or KOT attached.
+List<int> buildTestPageBytes({
+  int columns = 32,
+  String station = 'Billing',
+  String outlet = 'Test outlet',
+}) {
   final b = EscPosBuilder(columns: columns);
   b
     ..align(1)
@@ -139,8 +148,10 @@ List<int> buildTestPageBytes({int columns = 32}) {
     ..doubleSize(false)
     ..bold(false)
     ..divider()
-    ..text('Printer test — connection OK')
-    ..text('Printed: ${DateTime.now()}')
+    ..text('$station printer test')
+    ..text('Not an order or bill')
+    ..text(outlet)
+    ..text('Requested: ${_stamp(DateTime.now())}')
     ..feed(3)
     ..cut();
   return b.build();
@@ -152,10 +163,12 @@ String _stamp(DateTime d) {
   return '${two(l.day)}/${two(l.month)}/${l.year} ${two(l.hour)}:${two(l.minute)}';
 }
 
-/// Z-report (end of shift) as ESC/POS bytes. [server] is the server's
-/// Z-report when available; the terminal's own figures are printed otherwise.
-List<int> buildZReportBytes(Shift shift, RestaurantSettings settings,
-    {Map<String, dynamic>? server, int columns = 32}) {
+/// Z-report (end of shift) as ESC/POS bytes from a closed shift snapshot.
+List<int> buildZReportBytes(
+  Shift shift,
+  RestaurantSettings settings, {
+  int columns = 32,
+}) {
   final b = EscPosBuilder(columns: columns);
   b
     ..align(1)
@@ -170,11 +183,11 @@ List<int> buildZReportBytes(Shift shift, RestaurantSettings settings,
     b.align(2).text(v.toStringAsFixed(2)).align(0);
   }
 
-  double paise(String k) => ((server?[k] as num?)?.toDouble() ?? 0) / 100.0;
+  final closedAt = shift.closedAt;
   b
     ..text('Staff: ${shift.staffName ?? 'Staff'}')
     ..text('Opened: ${_stamp(shift.startedAt)}')
-    ..text('Closed: ${_stamp(shift.closedAt ?? DateTime.now())}')
+    ..text('Closed: ${closedAt == null ? '—' : _stamp(closedAt)}')
     ..divider();
   row('Opening cash', shift.openingCash);
   row('Cash sales', shift.cashSales);
@@ -186,18 +199,13 @@ List<int> buildZReportBytes(Shift shift, RestaurantSettings settings,
   row('Cash in', shift.cashIn);
   row('Cash out', -shift.cashOut);
   b.divider();
-  final expected = server != null ? paise('expected_cash_paise') : shift.expectedCash;
-  final counted = server != null ? paise('counted_cash_paise') : (shift.actualCashClosed ?? 0);
+  final expected = shift.expectedCash;
+  final counted = shift.actualCashClosed ?? 0;
   b.bold(true);
   row('Expected cash', expected);
   row('Counted cash', counted);
   row('Difference', counted - expected);
   b.bold(false);
-  if (server == null) {
-    b
-      ..divider()
-      ..text('Offline copy - server totals pending');
-  }
   if (shift.closingNotes != null && shift.closingNotes!.isNotEmpty) {
     b
       ..divider()

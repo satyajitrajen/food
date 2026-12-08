@@ -8,7 +8,7 @@ export const FAQS: FAQItem[] = [
   {
     id: 'faq-1',
     question: 'How does Hishobkr work when our restaurant internet goes down?',
-    answer: 'Hishobkr is offline-first. Table orders, menu lookups, KOTs, and bill settlements run against data stored on the device, and every change is queued in a local outbox. When the connection returns, the queue syncs to the cloud automatically using idempotent requests, so an order is never recorded twice.',
+    answer: 'Taking orders, sending kitchen tickets, and settling bills require an internet connection. If the connection drops, reconnect and check the order or bill status before repeating an action whose result was not confirmed.',
   },
   {
     id: 'faq-2',

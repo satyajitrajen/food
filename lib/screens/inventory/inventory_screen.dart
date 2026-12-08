@@ -20,7 +20,9 @@ class InventoryScreen extends StatefulWidget {
 
 class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProviderStateMixin {
   late TabController _tabController;
-  List<Map<String, dynamic>> _serverAdjustments = [];
+  List<Map<String, dynamic>>? _serverAdjustments;
+  bool _loadingAdjustments = false;
+  int _adjustmentRequest = 0;
 
   @override
   void initState() {
@@ -31,8 +33,15 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
 
   Future<void> _loadServerAdjustments() async {
     final provider = context.read<PosProvider>();
+    if (!provider.apiEnabled) return;
+    final request = ++_adjustmentRequest;
+    setState(() => _loadingAdjustments = true);
     final list = await provider.fetchStockAdjustments();
-    if (mounted) setState(() => _serverAdjustments = list);
+    if (!mounted || request != _adjustmentRequest) return;
+    setState(() {
+      _serverAdjustments = list;
+      _loadingAdjustments = false;
+    });
   }
 
   @override
@@ -41,114 +50,179 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
     super.dispose();
   }
 
-  void _showAdjustStockDialog(BuildContext context, InventoryItem item, PosProvider provider) {
-    final qtyCtrl = TextEditingController();
+  void _showAdjustStockDialog(
+    BuildContext context,
+    InventoryItem item,
+    PosProvider provider,
+  ) {
+    String quantity = '';
     bool isIncrease = true;
     const increaseReasons = ['Purchase Arrival', 'Manual Audit Correction'];
-    const decreaseReasons = ['Wastage / Spoiled', 'Damage', 'Staff Consumption', 'Manual Audit Correction'];
+    const decreaseReasons = [
+      'Wastage / Spoiled',
+      'Damage',
+      'Staff Consumption',
+      'Manual Audit Correction',
+    ];
     String reason = increaseReasons.first;
     String? qtyError;
+    String? saveError;
+    bool busy = false;
 
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text('Adjust Stock — ${item.name}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-          content: SizedBox(
-            width: 520,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Current Available Stock: ${item.availableStock} ${item.unit}'),
-                  const SizedBox(height: 12),
-                  Row(
+      barrierDismissible: false,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final editable = !busy && saveError == null;
+
+          void selectDirection(bool increase) {
+            setDialogState(() {
+              isIncrease = increase;
+              qtyError = null;
+              final choices = increase ? increaseReasons : decreaseReasons;
+              if (!choices.contains(reason)) reason = choices.first;
+            });
+          }
+
+          Future<void> confirm() async {
+            if (busy) return;
+            final qty = double.tryParse(quantity);
+            if (qty == null || !qty.isFinite || qty <= 0) {
+              setDialogState(() => qtyError = 'Enter a quantity above 0');
+              return;
+            }
+            if (!isIncrease && qty > item.availableStock) {
+              setDialogState(() {
+                qtyError = 'Only ${item.availableStock} ${item.unit} in stock — cannot remove more than that';
+              });
+              return;
+            }
+            setDialogState(() => busy = true);
+            final delta = isIncrease ? qty : -qty;
+            final adjustmentReason = reason;
+            final ok = await showConfirmDialog(
+              ctx,
+              title: isIncrease ? 'Increase stock?' : 'Decrease stock?',
+              message: isIncrease
+                  ? 'Add $qty ${item.unit} to ${item.name} ($reason)?'
+                  : 'Remove $qty ${item.unit} from ${item.name} ($reason)? This cannot be undone.',
+              confirmLabel: 'Confirm Adjustment',
+            );
+            if (!ctx.mounted) return;
+            if (!ok) {
+              setDialogState(() => busy = false);
+              return;
+            }
+            final error = await provider.adjustStock(item.id, delta, adjustmentReason);
+            if (mounted) unawaited(_loadServerAdjustments());
+            if (!ctx.mounted) return;
+            if (error != null) {
+              setDialogState(() {
+                busy = false;
+                saveError = error;
+              });
+              return;
+            }
+            Navigator.of(ctx).pop();
+            if (mounted) {
+              ScaffoldMessenger.of(this.context).showSnackBar(
+                SnackBar(
+                  content: Text('✓ Updated stock for ${item.name}'),
+                  backgroundColor: AppColors.vegGreen,
+                ),
+              );
+            }
+          }
+
+          return PopScope(
+            canPop: !busy,
+            child: AlertDialog(
+              title: Text(
+                'Adjust Stock — ${item.name}',
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+              ),
+              content: SizedBox(
+                width: 520,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: ChoiceChip(
-                          label: const Center(child: Text('+ Increase')),
-                          selected: isIncrease,
-                          selectedColor: AppColors.vegGreen,
-                          labelStyle: TextStyle(color: isIncrease ? Colors.white : AppColors.textDark, fontWeight: FontWeight.w700),
-                          onSelected: (_) => setDialogState(() {
-                            isIncrease = true;
-                            qtyError = null;
-                            if (!increaseReasons.contains(reason)) reason = increaseReasons.first;
-                          }),
-                        ),
+                      Text('Current Available Stock: ${item.availableStock} ${item.unit}'),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Center(child: Text('+ Increase')),
+                              selected: isIncrease,
+                              selectedColor: AppColors.vegGreen,
+                              labelStyle: TextStyle(
+                                color: isIncrease ? Colors.white : AppColors.textDark,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              onSelected: editable ? (_) => selectDirection(true) : null,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Center(child: Text('− Decrease')),
+                              selected: !isIncrease,
+                              selectedColor: AppColors.nonVegRed,
+                              labelStyle: TextStyle(
+                                color: !isIncrease ? Colors.white : AppColors.textDark,
+                                fontWeight: FontWeight.w700,
+                              ),
+                              onSelected: editable ? (_) => selectDirection(false) : null,
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ChoiceChip(
-                          label: const Center(child: Text('− Decrease')),
-                          selected: !isIncrease,
-                          selectedColor: AppColors.nonVegRed,
-                          labelStyle: TextStyle(color: !isIncrease ? Colors.white : AppColors.textDark, fontWeight: FontWeight.w700),
-                          onSelected: (_) => setDialogState(() {
-                            isIncrease = false;
-                            if (!decreaseReasons.contains(reason)) reason = decreaseReasons.first;
-                          }),
-                        ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        enabled: editable,
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        decoration: InputDecoration(labelText: 'Quantity (${item.unit})', errorText: qtyError),
+                        onChanged: (value) {
+                          quantity = value;
+                          if (qtyError != null) setDialogState(() => qtyError = null);
+                        },
                       ),
+                      const SizedBox(height: 12),
+                      const Text('Reason:'),
+                      DropdownButton<String>(
+                        value: reason,
+                        isExpanded: true,
+                        items: (isIncrease ? increaseReasons : decreaseReasons)
+                            .map((r) => DropdownMenuItem(value: r, child: Text(r)))
+                            .toList(),
+                        onChanged: editable ? (v) => setDialogState(() => reason = v!) : null,
+                      ),
+                      if (saveError != null)
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(saveError!, style: const TextStyle(color: AppColors.danger)),
+                        ),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: qtyCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: InputDecoration(labelText: 'Quantity (${item.unit})', errorText: qtyError),
-                    onChanged: (_) {
-                      if (qtyError != null) setDialogState(() => qtyError = null);
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  const Text('Reason:'),
-                  DropdownButton<String>(
-                    value: reason,
-                    isExpanded: true,
-                    items: (isIncrease ? increaseReasons : decreaseReasons)
-                        .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                        .toList(),
-                    onChanged: (v) => setDialogState(() => reason = v!),
-                  ),
-                ],
+                ),
               ),
+              actions: [
+                TextButton(
+                  onPressed: busy ? null : () => Navigator.of(ctx).pop(),
+                  child: Text(saveError == null ? 'Cancel' : 'Close'),
+                ),
+                if (saveError == null)
+                  ElevatedButton(
+                    onPressed: editable ? confirm : null,
+                    child: Text(busy ? 'Saving…' : 'Confirm Adjustment'),
+                  ),
+              ],
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
-            ElevatedButton(
-              onPressed: () async {
-                final qty = double.tryParse(qtyCtrl.text) ?? 0.0;
-                if (qty <= 0) {
-                  setDialogState(() => qtyError = 'Enter a quantity above 0');
-                  return;
-                }
-                if (!isIncrease && qty > item.availableStock) {
-                  setDialogState(() => qtyError =
-                      'Only ${item.availableStock} ${item.unit} in stock — cannot remove more than that');
-                  return;
-                }
-                final ok = await showConfirmDialog(
-                  context,
-                  title: isIncrease ? 'Increase stock?' : 'Decrease stock?',
-                  message: isIncrease
-                      ? 'Add $qty ${item.unit} to ${item.name} ($reason)?'
-                      : 'Remove $qty ${item.unit} from ${item.name} ($reason)? This cannot be undone.',
-                  confirmLabel: 'Confirm Adjustment',
-                );
-                if (!ok || !context.mounted) return;
-                provider.adjustStock(item.id, isIncrease ? qty : -qty, reason);
-                Navigator.of(ctx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text('✓ Updated stock for ${item.name}'), backgroundColor: AppColors.vegGreen),
-                );
-              },
-              child: const Text('Confirm Adjustment'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -201,7 +275,7 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
             // Purchases (W5)
             _buildPurchasesList(context, provider),
             // Stock adjustment audit log (W7 — server truth when online)
-            _buildAdjustmentsLog(context, provider, _serverAdjustments),
+            _buildAdjustmentsLog(provider),
           ],
         ),
       ),
@@ -960,34 +1034,52 @@ class _InventoryScreenState extends State<InventoryScreen> with SingleTickerProv
 
   // ---- W7: stock adjustment audit log ----
 
-  Widget _buildAdjustmentsLog(BuildContext context, PosProvider provider, List<Map<String, dynamic>> serverLog) {
-    final entries = serverLog.isNotEmpty ? serverLog : null;
+  Widget _buildAdjustmentsLog(PosProvider provider) {
+    const empty = Center(child: Text('No stock adjustments recorded yet'));
+    if (!provider.apiEnabled) {
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          for (final s in provider.stockLog)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                '${s.itemName}  ${s.change > 0 ? '+' : ''}${s.change.toStringAsFixed(1)}',
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              ),
+              subtitle: Text('${s.reason} · ${s.staffName}', style: const TextStyle(fontSize: 12)),
+              trailing: const Icon(Icons.edit_note, color: AppColors.textLight),
+            ),
+          if (provider.stockLog.isEmpty)
+            const Padding(padding: EdgeInsets.only(top: 20), child: empty),
+        ],
+      );
+    }
+
+    final entries = _serverAdjustments;
     return RefreshIndicator(
-      onRefresh: () async => _loadServerAdjustments(),
-      child: entries == null
+      onRefresh: _loadServerAdjustments,
+      child: entries == null || entries.isEmpty
           ? ListView(
-              padding: const EdgeInsets.all(16),
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(24),
               children: [
-                const Text(
-                  'This device is offline — showing locally recorded adjustments only.',
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
-                ),
-                const SizedBox(height: 10),
-                ...provider.stockLog.map((s) => ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text('${s.itemName}  ${s.change > 0 ? '+' : ''}${s.change.toStringAsFixed(1)}',
-                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                      subtitle: Text('${s.reason} · ${s.staffName}', style: const TextStyle(fontSize: 12)),
-                      trailing: const Icon(Icons.edit_note, color: AppColors.textLight),
-                    )),
-                if (provider.stockLog.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 20),
-                    child: Center(child: Text('No stock adjustments recorded yet')),
+                if (_loadingAdjustments)
+                  const Center(child: CircularProgressIndicator(semanticsLabel: 'Loading stock log'))
+                else if (entries == null) ...[
+                  const Center(child: Text('Stock log unavailable.')),
+                  Center(
+                    child: TextButton(
+                      onPressed: _loadServerAdjustments,
+                      child: const Text('Try again'),
+                    ),
                   ),
+                ] else
+                  empty,
               ],
             )
           : ListView.builder(
+              physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(16),
               itemCount: entries.length,
               itemBuilder: (context, index) {

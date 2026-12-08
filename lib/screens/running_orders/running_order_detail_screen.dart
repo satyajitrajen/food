@@ -4,6 +4,7 @@ import '../../core/theme/app_theme.dart';
 import '../../providers/pos_provider.dart';
 import '../../models/order_model.dart';
 import '../../widgets/custom_badge.dart';
+import '../cart/cart_view.dart';
 import '../modals/move_table_dialog.dart';
 import '../modals/merge_tables_dialog.dart';
 import '../modals/cancel_item_dialog.dart';
@@ -28,6 +29,9 @@ class RunningOrderDetailScreen extends StatelessWidget {
         ? null
         : provider.tables.where((t) => t.id == currentOrder.tableId).firstOrNull;
     final isClosed = currentOrder.isClosed;
+    final pendingKOT = provider.hasPendingKot(currentOrder.id);
+    final needsKOT = pendingKOT ||
+        currentOrder.items.any((item) => !item.isCancelled && !item.isKOTSent);
 
     return Scaffold(
       backgroundColor: AppColors.creamBg,
@@ -213,7 +217,7 @@ class RunningOrderDetailScreen extends StatelessWidget {
                       ),
                       // Fix a mistake after the KOT/bill print: allowed until
                       // the order is paid (a paid bill is refunded instead).
-                      if (!item.isCancelled && !isClosed && currentOrder.paymentSplits.isEmpty && item.quantity > 1)
+                      if (provider.canTakeOrders && !item.isCancelled && !isClosed && currentOrder.paymentSplits.isEmpty && item.quantity > 1)
                         IconButton(
                           icon: const Icon(Icons.edit_outlined, size: 18, color: AppColors.textDark),
                           tooltip: 'Change quantity',
@@ -288,7 +292,7 @@ class RunningOrderDetailScreen extends StatelessWidget {
                       children: [
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: () {
+                            onPressed: !provider.canTakeOrders ? null : () {
                               provider.openRunningOrder(currentOrder);
                               Navigator.of(context).push(
                                 MaterialPageRoute(builder: (_) => const PosMenuScreen()),
@@ -298,19 +302,19 @@ class RunningOrderDetailScreen extends StatelessWidget {
                             label: const Text('Add items'),
                           ),
                         ),
-                        if (provider.canTakePayment) ...[
+                        if (needsKOT || provider.canTakePayment) ...[
                           const SizedBox(width: 12),
                           Expanded(
                             child: ElevatedButton.icon(
                               style: ElevatedButton.styleFrom(backgroundColor: AppColors.vegGreen),
                               onPressed: () {
                                 provider.openRunningOrder(currentOrder);
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(builder: (_) => const PaymentScreen()),
-                                );
+                                Navigator.of(context).push(MaterialPageRoute(
+                                  builder: (_) => needsKOT ? const CartViewScreen() : const PaymentScreen(),
+                                ));
                               },
-                              icon: const Icon(Icons.receipt, size: 18),
-                              label: const Text('Checkout'),
+                              icon: Icon(needsKOT ? Icons.send_rounded : Icons.receipt, size: 18),
+                              label: Text(needsKOT ? 'Review KOT' : 'Checkout'),
                             ),
                           ),
                         ],

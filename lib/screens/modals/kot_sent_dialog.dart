@@ -41,119 +41,154 @@ class KOTSentDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Live-lookup the ticket: the optimistic local copy is adopted by the
-    // server's authoritative ticket (real KOT number) moments after the fire;
-    // without the watch this dialog keeps showing the terminal-local guess.
+    // Both the acknowledged snapshot and any later updates are server tickets.
     final provider = context.watch<PosProvider>();
-    final printError = provider.kotPrintError;
     final live = provider.kots.firstWhere(
-          (k) => identical(k, kot) || k.id == kot.id,
-          orElse: () => kot,
-        );
+      (k) => identical(k, kot) || k.id == kot.id,
+      orElse: () => kot,
+    );
+
+    // Close and Add More both stay on the current order/POS.
+    void closeLikeAddMore() {
+      Navigator.of(context).pop();
+      onAddMoreItems();
+    }
+
     return Dialog(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
         child: SizedBox(
           width: 460,
-          child: Padding(
-            padding: const EdgeInsets.all(28),
-            child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: Stack(
             children: [
-              Container(
-                width: 64,
-                height: 64,
-                decoration: const BoxDecoration(
-                  color: AppColors.vegGreenBg,
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.check_circle_rounded, color: AppColors.vegGreen, size: 40),
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'KOT Sent to Kitchen!',
-                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '${live.kotNumber} · ${live.tableNumber != null ? 'Table ${live.tableNumber}' : live.orderType.label}',
-                style: const TextStyle(color: AppColors.primaryGreen, fontWeight: FontWeight.w700, fontSize: 14),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '${plural(live.totalQuantity, 'item')} dispatched to kitchen station.',
-                style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
-              ),
-              if (printError != null) ...[
-                const SizedBox(height: 12),
-                Row(
+              SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.print_disabled, color: AppColors.nonVegRed, size: 18),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(printError,
-                          style: const TextStyle(color: AppColors.nonVegRed, fontSize: 13)),
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: const BoxDecoration(
+                        color: AppColors.vegGreenBg,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.check_circle_rounded,
+                        color: AppColors.vegGreen,
+                        size: 32,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      live.canPrint
+                          ? 'KOT Sent to Kitchen!'
+                          : 'KOT No Longer Active',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 20,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${live.kotNumber} · ${live.tableNumber != null ? 'Table ${live.tableNumber}' : live.orderType.label}',
+                      style: const TextStyle(
+                        color: AppColors.primaryGreen,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      live.canPrint
+                          ? '${plural(live.totalQuantity, 'item')} dispatched to kitchen station.'
+                          : 'The original ticket was sent but no longer has items to print.',
+                      style: const TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    if (live.canPrint)
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          provider.kotPrintMessage(live.id),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 16),
+                    if (live.canPrint)
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: provider.kotPrinting(live.id)
+                              ? null
+                              : () => provider.reprintKot(live),
+                          icon: const Icon(Icons.print, size: 18),
+                          label: const Text('Reprint KOT'),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    // Action buttons — the dialog pops itself; each callback
+                    // navigates distinctly (order details vs floor tables).
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        onPressed: closeLikeAddMore,
+                        child: const Text(
+                          'Add More',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.primaryGreen,
+                        ),
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          onViewOrder();
+                        },
+                        icon: const Icon(Icons.receipt_long, size: 18),
+                        label: const Text('View Order'),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          onGoToTables();
+                        },
+                        child: const Text('Floor Tables'),
+                      ),
                     ),
                   ],
                 ),
-              ],
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: () async {
-                    final messenger = ScaffoldMessenger.of(context);
-                    final ok = await provider.reprintKot(live);
-                    if (ok) {
-                      messenger.showSnackBar(const SnackBar(content: Text('KOT sent to the printer')));
-                    }
-                  },
-                  icon: const Icon(Icons.print, size: 18),
-                  label: const Text('Reprint KOT'),
-                ),
               ),
-              const SizedBox(height: 10),
-              // Action buttons — the dialog pops itself; each callback
-              // navigates distinctly (order details vs floor tables).
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                    onAddMoreItems();
-                  },
-                  child: const Text('Add More', style: TextStyle(fontWeight: FontWeight.w700)),
-                ),
-              ),
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(backgroundColor: AppColors.primaryGreen),
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                    onViewOrder();
-                  },
-                  icon: const Icon(Icons.receipt_long, size: 18),
-                  label: const Text('View Order'),
-                ),
-              ),
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                    onGoToTables();
-                  },
-                  child: const Text('Floor Tables'),
+              Positioned(
+                top: 4,
+                right: 4,
+                child: IconButton(
+                  tooltip: 'Close',
+                  onPressed: closeLikeAddMore,
+                  icon: const Icon(Icons.close, size: 20),
+                  color: AppColors.textMuted,
                 ),
               ),
             ],
           ),
         ),
       ),
-    ),
-  );
-}
+    );
+  }
 }

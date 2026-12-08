@@ -93,12 +93,18 @@ func (s *Store) RotateOrgCode(ctx context.Context, orgID string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE org_codes SET active = 0 WHERE org_id = ?`, orgID); err != nil {
-		return "", err
-	}
-	_, err = s.DB.ExecContext(ctx,
-		`INSERT INTO org_codes (org_id, code, active, created_at) VALUES (?, ?, 1, ?)`,
-		orgID, code, TimeStr(Now()))
+	err = s.withTx(ctx, func(tx *sql.Tx) error {
+		var id string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM organizations WHERE id = ? FOR UPDATE`, orgID).Scan(&id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE org_codes SET active = 0 WHERE org_id = ? AND active = 1`, id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO org_codes (org_id, code, active, created_at) VALUES (?, ?, 1, ?)`,
+			id, code, TimeStr(Now()))
+		return err
+	})
 	if err != nil {
 		return "", err
 	}

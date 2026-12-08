@@ -77,8 +77,20 @@ func (s *Store) withTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	intent, _ := ctx.Value(orderIntentContextKey{}).(*orderIntent)
+	if intent != nil {
+		if err := reserveOrderIntent(ctx, tx, intent.key); err != nil {
+			return err
+		}
+	}
 	if err := fn(tx); err != nil {
 		return err
+	}
+	if intent != nil && intent.resultID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE order_intents SET result_id = ? WHERE key = ?`,
+			intent.resultID, intent.key); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

@@ -57,7 +57,7 @@ class ShiftDashboardScreen extends StatelessWidget {
           TextButton.icon(
             onPressed: () {
               Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const CloseShiftScreen()),
+                MaterialPageRoute(builder: (_) => CloseShiftScreen(shiftId: shift.id)),
               );
             },
             icon: const Icon(Icons.lock_clock, color: AppColors.nonVegRed, size: 18),

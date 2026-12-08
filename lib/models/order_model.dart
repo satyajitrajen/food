@@ -4,12 +4,22 @@ enum OrderType { dineIn, takeaway, delivery }
 
 extension OrderTypeX on OrderType {
   String get label => switch (this) {
-        OrderType.dineIn => 'Dine-in',
-        OrderType.takeaway => 'Takeaway',
-        OrderType.delivery => 'Delivery',
-      };
+    OrderType.dineIn => 'Dine-in',
+    OrderType.takeaway => 'Takeaway',
+    OrderType.delivery => 'Delivery',
+  };
 }
-enum OrderStatus { received, preparing, ready, served, billing, completed, cancelled, refunded }
+
+enum OrderStatus {
+  received,
+  preparing,
+  ready,
+  served,
+  billing,
+  completed,
+  cancelled,
+  refunded,
+}
 
 /// `credit` = pay later, booked against a customer's ledger.
 enum PaymentMethod { cash, upi, card, credit }
@@ -66,6 +76,10 @@ class OrderItem {
   bool isCancelled;
   String? cancelReason;
 
+  /// Server prices for this line, independent of subsequent menu edits.
+  final double? unitPriceSnapshot;
+  final ({double amount, int quantity})? lineTotalSnapshot;
+
   OrderItem({
     required this.id,
     required this.menuItem,
@@ -76,17 +90,28 @@ class OrderItem {
     this.isKOTSent = false,
     this.isCancelled = false,
     this.cancelReason,
+    this.unitPriceSnapshot,
+    this.lineTotalSnapshot,
   });
 
   double get unitPrice {
-    double base = selectedVariant != null ? selectedVariant!.price : menuItem.price;
+    if (unitPriceSnapshot case final price?) return price;
+    double base = selectedVariant != null
+        ? selectedVariant!.price
+        : menuItem.price;
     double mods = selectedModifiers
         .where((m) => m.isSelected)
         .fold(0.0, (sum, m) => sum + m.price);
     return roundMoney(base + mods);
   }
 
-  double get totalPrice => unitPrice * quantity;
+  double get totalPrice {
+    final snapshot = lineTotalSnapshot;
+    if (snapshot != null && snapshot.quantity == quantity) {
+      return snapshot.amount;
+    }
+    return roundMoney(unitPrice * quantity);
+  }
 
   String get displayName {
     if (selectedVariant != null) {
@@ -103,16 +128,18 @@ class OrderItem {
       .join(', ');
 
   OrderItem copy({String? newId}) => OrderItem(
-        id: newId ?? id,
-        menuItem: menuItem.copy(),
-        selectedVariant: selectedVariant?.copy(),
-        selectedModifiers: selectedModifiers.map((m) => m.copy()).toList(),
-        quantity: quantity,
-        itemNote: itemNote,
-        isKOTSent: isKOTSent,
-        isCancelled: isCancelled,
-        cancelReason: cancelReason,
-      );
+    id: newId ?? id,
+    menuItem: menuItem.copy(),
+    selectedVariant: selectedVariant?.copy(),
+    selectedModifiers: selectedModifiers.map((m) => m.copy()).toList(),
+    quantity: quantity,
+    itemNote: itemNote,
+    isKOTSent: isKOTSent,
+    isCancelled: isCancelled,
+    cancelReason: cancelReason,
+    unitPriceSnapshot: unitPriceSnapshot,
+    lineTotalSnapshot: lineTotalSnapshot,
+  );
 }
 
 class RestaurantOrder {
@@ -133,15 +160,15 @@ class RestaurantOrder {
   String? orderNote;
   List<OrderItem> items;
 
-    // Billing adjustments
-    double discountPercent;
-    double discountAmount;
-    String? discountReason;
-    double taxPercent; // e.g. 5.0%
-    bool isTaxInclusive;
-    double serviceCharge;
-    double packagingCharge;
-    double deliveryCharge;
+  // Billing adjustments
+  double discountPercent;
+  double discountAmount;
+  String? discountReason;
+  double taxPercent; // e.g. 5.0%
+  bool isTaxInclusive;
+  double serviceCharge;
+  double packagingCharge;
+  double deliveryCharge;
 
   // Payment
   String? invoiceNumber;
@@ -157,6 +184,11 @@ class RestaurantOrder {
 
   /// Sum of refunds issued against this bill (partial refunds add up).
   double refundedAmount;
+
+  /// Posted amounts, including any historical rounding or imported totals.
+  /// Open orders are still calculated from the editable bill.
+  final ({double? subtotal, double? discount, double? tax, double? total})?
+  settledAmounts;
 
   RestaurantOrder({
     required this.id,
@@ -190,6 +222,7 @@ class RestaurantOrder {
     this.paymentReference,
     this.paymentSplits = const [],
     this.refundedAmount = 0.0,
+    this.settledAmounts,
   });
 
   List<OrderItem> get activeItems =>
@@ -202,9 +235,11 @@ class RestaurantOrder {
       activeItems.fold(0, (sum, item) => sum + item.quantity);
 
   double get subtotal =>
+      settledAmounts?.subtotal ??
       activeItems.fold(0.0, (sum, item) => sum + item.totalPrice);
 
   double get computedDiscount {
+    if (settledAmounts?.discount case final discount?) return discount;
     final double raw;
     if (discountPercent > 0) {
       raw = (subtotal * discountPercent.clamp(0.0, 100.0)) / 100.0;
@@ -214,25 +249,38 @@ class RestaurantOrder {
     return roundMoney(raw.clamp(0.0, subtotal));
   }
 
-  double get netTaxable => roundMoney((subtotal - computedDiscount).clamp(0.0, double.infinity));
+  double get netTaxable =>
+      roundMoney((subtotal - computedDiscount).clamp(0.0, double.infinity));
 
   /// GST base is the net amount plus service charge (service charge attracts
   /// GST under Indian restaurant convention).
   /// Inclusive pricing (FR-O3): the menu price already contains GST, so the
   /// tax is EXTRACTED (base·pct/(100+pct)) instead of added on top.
-  double get computedTax => isTaxInclusive
-      ? roundMoney(((netTaxable + serviceCharge) * taxPercent) / (100.0 + taxPercent))
-      : roundMoney(((netTaxable + serviceCharge) * taxPercent) / 100.0);
+  double get computedTax =>
+      settledAmounts?.tax ??
+      (isTaxInclusive
+          ? roundMoney(
+              ((netTaxable + serviceCharge) * taxPercent) /
+                  (100.0 + taxPercent),
+            )
+          : roundMoney(((netTaxable + serviceCharge) * taxPercent) / 100.0));
 
-  double get cgst => roundMoney(computedTax / 2.0);
-  double get sgst => roundMoney(computedTax / 2.0);
+  // Split in paise. CGST gets an odd remainder; SGST gets the exact balance.
+  int get _gstPaise => (computedTax * 100).round();
+  int get _cgstPaise => (_gstPaise + 1) ~/ 2;
+  double get cgst => _cgstPaise / 100;
+  double get sgst => (_gstPaise - _cgstPaise) / 100;
 
   double get totalAdditionalCharges =>
       roundMoney(serviceCharge + packagingCharge + deliveryCharge);
 
-  double get grandTotal => roundMoney(isTaxInclusive
-      ? netTaxable + totalAdditionalCharges
-      : netTaxable + computedTax + totalAdditionalCharges);
+  double get grandTotal =>
+      settledAmounts?.total ??
+      roundMoney(
+        isTaxInclusive
+            ? netTaxable + totalAdditionalCharges
+            : netTaxable + computedTax + totalAdditionalCharges,
+      );
 
   String get orderTypeLabel {
     switch (orderType) {
@@ -275,43 +323,47 @@ class RestaurantOrder {
   bool get hasApprovalReference {
     final card = paymentSplits.isNotEmpty
         ? paymentSplits.any(
-            (l) => PaymentMethodX.fromLabel(l.method) == PaymentMethod.card)
+            (l) => PaymentMethodX.fromLabel(l.method) == PaymentMethod.card,
+          )
         : PaymentMethodX.fromLabel(paymentMethod) == PaymentMethod.card;
-    return card && paymentReference != null && paymentReference!.trim().isNotEmpty;
+    return card &&
+        paymentReference != null &&
+        paymentReference!.trim().isNotEmpty;
   }
 
   /// Deep copy — safe to snapshot for history/persistence.
   RestaurantOrder copy() => RestaurantOrder(
-        id: id,
-        orderNumber: orderNumber,
-        orderType: orderType,
-        tableId: tableId,
-        tableNumber: tableNumber,
-        createdAt: createdAt,
-        status: status,
-        customerName: customerName,
-        customerPhone: customerPhone,
-        deliveryAddress: deliveryAddress,
-        deliveryNotes: deliveryNotes,
-        waiterId: waiterId,
-        waiterName: waiterName,
-        guestCount: guestCount,
-        orderNote: orderNote,
-        items: items.map((i) => i.copy()).toList(),
-        discountPercent: discountPercent,
-        discountAmount: discountAmount,
-        discountReason: discountReason,
-        taxPercent: taxPercent,
-        isTaxInclusive: isTaxInclusive,
-        serviceCharge: serviceCharge,
-        packagingCharge: packagingCharge,
-        deliveryCharge: deliveryCharge,
-        invoiceNumber: invoiceNumber,
-        paidAt: paidAt,
-        paymentMethod: paymentMethod,
-        totalPaid: totalPaid,
-        paymentReference: paymentReference,
-        paymentSplits: List.of(paymentSplits),
-        refundedAmount: refundedAmount,
-      );
+    id: id,
+    orderNumber: orderNumber,
+    orderType: orderType,
+    tableId: tableId,
+    tableNumber: tableNumber,
+    createdAt: createdAt,
+    status: status,
+    customerName: customerName,
+    customerPhone: customerPhone,
+    deliveryAddress: deliveryAddress,
+    deliveryNotes: deliveryNotes,
+    waiterId: waiterId,
+    waiterName: waiterName,
+    guestCount: guestCount,
+    orderNote: orderNote,
+    items: items.map((i) => i.copy()).toList(),
+    discountPercent: discountPercent,
+    discountAmount: discountAmount,
+    discountReason: discountReason,
+    taxPercent: taxPercent,
+    isTaxInclusive: isTaxInclusive,
+    serviceCharge: serviceCharge,
+    packagingCharge: packagingCharge,
+    deliveryCharge: deliveryCharge,
+    invoiceNumber: invoiceNumber,
+    paidAt: paidAt,
+    paymentMethod: paymentMethod,
+    totalPaid: totalPaid,
+    paymentReference: paymentReference,
+    paymentSplits: List.of(paymentSplits),
+    refundedAmount: refundedAmount,
+    settledAmounts: settledAmounts,
+  );
 }

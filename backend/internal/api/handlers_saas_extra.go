@@ -150,17 +150,18 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 // ---- Org-code rotation (owner) ----
 
 func (s *Server) handleRotateOrgCode(w http.ResponseWriter, r *http.Request) {
-	c, ok := claimsFrom(r)
-	if !ok {
-		httpx.ErrorJSON(w, r, httpx.ErrUnauthorized)
-		return
-	}
-	code, err := s.Store.RotateOrgCode(r.Context(), c.OrgID)
+	acc, err := s.requirePrimaryOwner(r)
 	if err != nil {
 		httpx.ErrorJSON(w, r, err)
 		return
 	}
-	_ = s.Store.AddOrgEvent(r.Context(), c.OrgID, c.ActorID, "org_code_rotated", "{}")
+	code, err := s.Store.RotateOrgCode(r.Context(), acc.OrgID)
+	if err != nil {
+		httpx.ErrorJSON(w, r, err)
+		return
+	}
+	_ = s.Store.AddOrgEvent(r.Context(), acc.OrgID, acc.ID, "org_code_rotated", "{}")
+	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusOK, map[string]any{"org_code": code})
 }
 

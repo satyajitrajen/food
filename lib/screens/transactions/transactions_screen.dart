@@ -22,6 +22,19 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   // Period filter: 'Today' | '7D' | '30D' | 'All' | 'Custom'
   String _period = 'All';
   DateTimeRange? _customRange;
+  final Set<String> _checkingPayments = {};
+
+  Future<void> _checkPayment(PosProvider provider, String orderId) async {
+    setState(() => _checkingPayments.add(orderId));
+    final result = await provider.recoverPayment(orderId);
+    if (!mounted) return;
+    setState(() => _checkingPayments.remove(orderId));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(result.ok
+          ? 'The original payment was recorded.'
+          : result.error ?? 'Could not confirm the original payment.'),
+    ));
+  }
 
   @override
   void dispose() {
@@ -357,8 +370,10 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                                     ],
                                   ),
                                   const SizedBox(height: 12),
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.end,
+                                  Wrap(
+                                    alignment: WrapAlignment.end,
+                                    spacing: 8,
+                                    runSpacing: 4,
                                     children: [
                                       OutlinedButton.icon(
                                         style: OutlinedButton.styleFrom(
@@ -375,8 +390,15 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                                           style: TextStyle(fontSize: 12),
                                         ),
                                       ),
+                                      if (canRefund && provider.hasPendingPayment(tx.id)) ...[
+                                        OutlinedButton(
+                                          onPressed: _checkingPayments.contains(tx.id)
+                                              ? null
+                                              : () => _checkPayment(provider, tx.id),
+                                          child: const Text('Check payment status'),
+                                        ),
+                                      ],
                                       if (canRefund) ...[
-                                        const SizedBox(width: 8),
                                         OutlinedButton.icon(
                                           style: OutlinedButton.styleFrom(
                                             padding: const EdgeInsets.symmetric(
@@ -389,7 +411,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                                             foregroundColor: AppColors.nonVegRed,
                                           ),
                                           onPressed:
-                                              tx.status == OrderStatus.refunded
+                                              provider.hasPendingRefund(tx.id)
+                                              ? () => RefundDialog.show(context, tx)
+                                              : tx.status == OrderStatus.refunded || provider.hasPendingPayment(tx.id)
                                               ? null
                                               : () => RefundDialog.show(
                                                   context,
@@ -399,13 +423,14 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
                                             Icons.currency_exchange,
                                             size: 14,
                                           ),
-                                          label: const Text(
-                                            'Refund',
-                                            style: TextStyle(fontSize: 12),
+                                          label: Text(
+                                            provider.hasPendingRefund(tx.id)
+                                                ? 'Check refund status'
+                                                : 'Refund',
+                                            style: const TextStyle(fontSize: 12),
                                           ),
                                         ),
                                       ],
-                                      const SizedBox(width: 8),
                                       ElevatedButton.icon(
                                         style: ElevatedButton.styleFrom(
                                           padding: const EdgeInsets.symmetric(

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ready for pickup</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10251c; color: #fff; }
+    body { margin: 0; padding: clamp(20px, 5vw, 72px); }
+    h1 { font-size: clamp(2.4rem, 7vw, 6rem); margin: 0; line-height: 1.05; }
+    p { font-size: clamp(1.2rem, 2.8vw, 2.4rem); color: #d3ebe0; margin: .55em 0; }
+    ul { list-style: none; padding: 0; margin: 1.4rem 0 0; display: grid;
+         grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; }
+    li { font-size: clamp(1.7rem, 4vw, 4rem); font-weight: 850; line-height: 1.14;
+         letter-spacing: -.025em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+         padding: .3em .42em; border-radius: .24em; background: #cdf6df; color: #10251c; }
+  </style>
+  <script defer src="/pickup/board.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Ready for pickup</h1>
+    <p id="pickup-status" role="status">Connecting to the counter…</p>
+    <ul id="pickup-tokens" aria-label="Ready pickup tokens" aria-live="polite"></ul>
+    <noscript><p>Enable JavaScript to see the live pickup board.</p></noscript>
+  </main>
+</body>
+</html>

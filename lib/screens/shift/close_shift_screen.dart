@@ -10,7 +10,9 @@ import '../auth/pin_login_screen.dart';
 /// only revealed after the cashier commits a count, so the count can't be
 /// "adjusted" to match.
 class CloseShiftScreen extends StatefulWidget {
-  const CloseShiftScreen({super.key});
+  const CloseShiftScreen({super.key, required this.shiftId});
+
+  final String shiftId;
 
   @override
   State<CloseShiftScreen> createState() => _CloseShiftScreenState();
@@ -46,10 +48,21 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
   }
 
   Future<void> _submit(PosProvider provider, Shift shift) async {
+    if (_closing) return;
     final counted = _counted;
-    final expected = shift.expectedCash;
+    final notes = _notesController.text.trim();
+    final denominations = _denominations;
+    setState(() => _closing = true);
+    final openTables = await provider.fetchOpenShiftTableCount();
+    if (!mounted) return;
+    final current = provider.currentShift;
+    if (current == null || current.id != widget.shiftId) {
+      setState(() => _closing = false);
+      return;
+    }
+    final expected = current.expectedCash;
     final diff = counted - expected;
-    final balanced = shift.isBalanced(counted);
+    final balanced = current.isBalanced(counted);
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -67,18 +80,33 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
                   ? AppColors.success
                   : (diff > 0 ? AppColors.infoBlue : AppColors.danger),
             ),
-            if (!balanced && _notesController.text.trim().isEmpty)
+            if (!balanced && notes.isEmpty)
               const Padding(
                 padding: EdgeInsets.only(top: 10),
-                child: Text('Add a note explaining the difference before closing.',
-                    style: TextStyle(color: AppColors.danger, fontSize: 12)),
+                child: Text(
+                  'Add a note explaining the difference before closing.',
+                  style: TextStyle(color: AppColors.danger, fontSize: 12),
+                ),
+              ),
+            if (openTables == null || openTables > 0)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Text(
+                  openTables == null
+                      ? 'Could not check for open tables. Verify them before closing.'
+                      : '$openTables ${openTables == 1 ? 'table is' : 'tables are'} still open. Closing the shift does not settle those orders.',
+                  style: const TextStyle(color: AppColors.danger, fontSize: 12),
+                ),
               ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Recount')),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Recount'),
+          ),
           FilledButton(
-            onPressed: !balanced && _notesController.text.trim().isEmpty
+            onPressed: !balanced && notes.isEmpty
                 ? null
                 : () => Navigator.of(ctx).pop(true),
             child: const Text('Close shift'),
@@ -86,34 +114,49 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
         ],
       ),
     );
-    if (go != true || !mounted) return;
-
-    setState(() => _closing = true);
-    final error = await provider.closeShift(
-      actualCash: counted,
-      notes: _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
-      denominations: _denominations,
-    );
     if (!mounted) return;
-    if (error != null) {
+    if (go != true) {
       setState(() => _closing = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Shift not closed: $error'),
-        backgroundColor: AppColors.danger,
-      ));
       return;
     }
-    final server = await provider.fetchZReport(shift.id);
+    final result = await provider.closeShift(
+      shiftId: shift.id,
+      actualCash: counted,
+      notes: notes.isEmpty ? null : notes,
+      denominations: denominations,
+    );
+    if (!mounted) return;
+    final closed = result.shift;
+    if (closed == null) {
+      setState(() => _closing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.error ?? 'Could not confirm the shift was closed.',
+          ),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+      return;
+    }
+    final server = await provider.fetchZReport(closed.id);
     if (!mounted) return;
     setState(() => _closing = false);
-    await _showZReport(provider, shift, server);
+    await _showZReport(
+      provider,
+      server ?? closed,
+      readFailed: provider.apiEnabled && server == null,
+    );
   }
 
-  Future<void> _showZReport(PosProvider provider, Shift shift, Map<String, dynamic>? server) async {
-    double paise(String k) => ((server?[k] as num?)?.toDouble() ?? 0) / 100.0;
-    final expected = server != null ? paise('expected_cash_paise') : shift.expectedCash;
-    final counted = server != null ? paise('counted_cash_paise') : (shift.actualCashClosed ?? 0);
-    final totalSales = server != null ? paise('total_sales_paise') : shift.totalSales;
+  Future<void> _showZReport(
+    PosProvider provider,
+    Shift shift, {
+    required bool readFailed,
+  }) async {
+    final expected = shift.expectedCash;
+    final counted = shift.actualCashClosed ?? 0;
+    final closedAt = shift.closedAt;
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -127,31 +170,46 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
               children: [
                 _line('Staff', shift.staffName ?? 'Staff'),
                 _line('Opened', formatDateTime(shift.startedAt)),
-                _line('Closed', formatDateTime(shift.closedAt ?? DateTime.now())),
+                _line(
+                  'Closed',
+                  closedAt == null ? '—' : formatDateTime(closedAt),
+                ),
                 const Divider(),
-                _line('Total sales', formatInr(totalSales)),
+                _line('Total sales', formatInr(shift.totalSales)),
                 _line('Cash', formatInr(shift.cashSales)),
                 _line('UPI', formatInr(shift.upiSales)),
                 _line('Card', formatInr(shift.cardSales)),
-                _line('Refunds', formatInr(shift.refundsCash + shift.refundsDigital)),
+                _line(
+                  'Refunds',
+                  formatInr(shift.refundsCash + shift.refundsDigital),
+                ),
                 _line('Cash expenses', formatInr(shift.expenses)),
                 const Divider(),
                 // Every drawer movement, so the lines add up to Expected cash.
                 _line('Opening cash', formatInr(shift.openingCash)),
                 if (shift.cashIn > 0) _line('Cash in', formatInr(shift.cashIn)),
-                if (shift.cashOut > 0) _line('Cash out', '−${formatInr(shift.cashOut)}'),
-                if (shift.refundsCash > 0) _line('Cash refunds', '−${formatInr(shift.refundsCash)}'),
+                if (shift.cashOut > 0)
+                  _line('Cash out', '−${formatInr(shift.cashOut)}'),
+                if (shift.refundsCash > 0)
+                  _line('Cash refunds', '−${formatInr(shift.refundsCash)}'),
                 _line('Expected cash', formatInr(expected)),
                 _line('Counted cash', formatInr(counted)),
-                _line('Difference', formatInr(counted - expected),
-                    color: (counted - expected).abs() < 0.01 ? AppColors.success : AppColors.danger),
-                if (server == null)
+                _line(
+                  'Difference',
+                  formatInr(counted - expected),
+                  color: (counted - expected).abs() < 0.01
+                      ? AppColors.success
+                      : AppColors.danger,
+                ),
+                if (readFailed)
                   const Padding(
                     padding: EdgeInsets.only(top: 10),
                     child: Text(
-                      'Offline: these are this terminal\'s figures. The server Z-report '
-                      'will be available once the shift close syncs.',
-                      style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+                      'Could not load the Z-report. Showing the shift totals saved at close.',
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
               ],
@@ -162,11 +220,17 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
           OutlinedButton.icon(
             onPressed: () async {
               final messenger = ScaffoldMessenger.of(context);
-              final ok = await provider.printZReport(shift, server: server);
-              messenger.showSnackBar(SnackBar(
-                content: Text(ok ? 'Z-report sent to the printer' : (provider.printerError ?? 'Print failed')),
-                backgroundColor: ok ? AppColors.success : AppColors.danger,
-              ));
+              final ok = await provider.printZReport(shift);
+              messenger.showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? 'Z-report sent to the printer'
+                        : (provider.printerError ?? 'Print failed'),
+                  ),
+                  backgroundColor: ok ? AppColors.success : AppColors.danger,
+                ),
+              );
             },
             icon: const Icon(Icons.print, size: 18),
             label: const Text('Print Z-report'),
@@ -247,16 +311,21 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
     final provider = context.watch<PosProvider>();
     final shift = provider.currentShift;
 
-    if (shift == null) {
+    if (shift == null || shift.id != widget.shiftId) {
       return Scaffold(
         appBar: AppBar(title: const Text('Close shift')),
         body: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('No shift is open on this terminal.'),
+              const Text(
+                'This shift is no longer open. Go back to start a new cash count.',
+              ),
               const SizedBox(height: 12),
-              OutlinedButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Back')),
+              OutlinedButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Back'),
+              ),
             ],
           ),
         ),
@@ -292,11 +361,20 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
                       const Divider(),
                       Row(
                         children: [
-                          const SizedBox(width: 64, child: Text('Coins', style: TextStyle(fontWeight: FontWeight.w800))),
+                          const SizedBox(
+                            width: 64,
+                            child: Text(
+                              'Coins',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          ),
                           Expanded(
                             child: TextField(
                               controller: _coinsController,
-                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
                               onChanged: (_) => setState(() {}),
                               decoration: const InputDecoration(
                                 isDense: true,
@@ -311,12 +389,21 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
                       Row(
                         children: [
                           const Expanded(
-                            child: Text('Counted cash', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                            child: Text(
+                              'Counted cash',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 16,
+                              ),
+                            ),
                           ),
                           Text(
                             formatInr(_counted),
                             style: const TextStyle(
-                                fontWeight: FontWeight.w900, fontSize: 22, color: AppColors.primaryGreen),
+                              fontWeight: FontWeight.w900,
+                              fontSize: 22,
+                              color: AppColors.primaryGreen,
+                            ),
                           ),
                         ],
                       ),
@@ -328,7 +415,8 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
                   controller: _notesController,
                   maxLines: 2,
                   decoration: const InputDecoration(
-                    labelText: 'Closing notes (required if the drawer is short or over)',
+                    labelText:
+                        'Closing notes (required if the drawer is short or over)',
                   ),
                 ),
                 const SizedBox(height: 20),
@@ -337,9 +425,19 @@ class _CloseShiftScreenState extends State<CloseShiftScreen> {
                   child: FilledButton.icon(
                     onPressed: _closing ? null : () => _submit(provider, shift),
                     icon: _closing
-                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
                         : const Icon(Icons.lock_outline),
-                    label: const Text('Submit count', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                    label: const Text(
+                      'Submit count',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 16,
+                      ),
+                    ),
                   ),
                 ),
               ],

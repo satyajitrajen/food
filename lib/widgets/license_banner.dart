@@ -4,9 +4,8 @@ import '../core/payments/billing_policy.dart';
 import '../core/theme/app_theme.dart';
 import '../providers/pos_provider.dart';
 
-/// App-level subscription banner: shown above every screen while the terminal
-/// has no active entitlement (trial expired / suspended). New-order entry is
-/// blocked by the UI + server; queued data is never dropped.
+/// App-level subscription notice, outside the route content so it doesn't
+/// cover navigation or action buttons.
 class LicenseBanner extends StatelessWidget {
   final Widget child;
 
@@ -15,6 +14,10 @@ class LicenseBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<PosProvider>();
+    final canRenewHere = provider.isAdmin && anyBillingAllowed;
+    final renew = canRenewHere
+        ? 'Renew in Settings → Subscription.'
+        : 'Contact your account owner.';
     // The subscription banner should ONLY be shown when:
     // 1. API mode is enabled.
     // 2. An organization is bound and initial terminal setup is complete.
@@ -29,11 +32,10 @@ class LicenseBanner extends StatelessWidget {
     if (blocked) {
       final entitle = provider.entitlement!;
       final status = entitle.status;
-      final message = status == 'suspended'
-          ? 'Subscription suspended by the platform.'
-          : anyBillingAllowed
-              ? 'Subscription $status. Renew to keep taking orders.'
-              : 'Subscription $status. New orders are paused.';
+      final hardStop = const {'suspended', 'closed', 'cancelled'}.contains(status);
+      final message = hardStop
+          ? 'Service is suspended. Orders, payment and shift close are unavailable. Contact your account owner.'
+          : 'New orders, added items and new shifts are paused. You can finish existing orders and close the open shift. $renew';
       return _banner(child, message, warn: true,
           verified: provider.licenseTokenVerified);
     }
@@ -45,13 +47,11 @@ class LicenseBanner extends StatelessWidget {
         provider.orgCode != null &&
         !provider.needsOrgSetup &&
         provider.currentStaff != null) {
-      final left = graceEnd.difference(DateTime.now()).inHours;
-      final days = (left / 24).ceil().clamp(1, 99);
       final ended = provider.entitlement!.status == 'trial' ? 'Free trial ended' : 'Subscription ended';
       return _banner(
           child,
-          '$ended — new orders stop in $days day${days == 1 ? '' : 's'}. '
-          '${anyBillingAllowed ? 'Subscribe in Settings → Subscription.' : 'Contact your account owner.'}',
+          '$ended. New orders are still available during the grace period. '
+          '$renew',
           warn: true,
           verified: false);
     }
@@ -60,7 +60,7 @@ class LicenseBanner extends StatelessWidget {
     // auto-pay is not armed, so owners are not surprised on day 8.
     final card = provider.subscriptionStatus;
     final trialLeft = provider.trialDaysLeft;
-    final showTrialNudge = anyBillingAllowed &&
+    final showTrialNudge = canRenewHere &&
         provider.apiEnabled &&
         provider.orgCode != null &&
         !provider.needsOrgSetup &&
@@ -82,34 +82,36 @@ class LicenseBanner extends StatelessWidget {
 
   Widget _banner(Widget child, String message,
       {required bool warn, required bool verified}) {
-    return Stack(
+    return Column(
       children: [
-        child,
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
+        Material(
+          color: warn ? AppColors.creamSubtle : AppColors.primaryGreen,
           child: SafeArea(
-            child: Material(
-              color: warn ? AppColors.saffronAmber : AppColors.primaryGreen,
-              elevation: 4,
+            bottom: false,
+            child: Semantics(
+              liveRegion: true,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                 child: Row(
                   children: [
-                    const Icon(Icons.error_outline, color: Colors.white, size: 20),
+                    Icon(Icons.info_outline,
+                        color: warn ? AppColors.textDark : Colors.white,
+                        size: 20),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
                         message,
-                        style: const TextStyle(
-                            color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+                        style: TextStyle(
+                            color: warn ? AppColors.textDark : Colors.white,
+                            fontWeight: FontWeight.w700, fontSize: 13),
                       ),
                     ),
                     if (verified)
-                      const Tooltip(
+                      Tooltip(
                         message: 'License verified',
-                        child: Icon(Icons.verified_user_outlined, color: Colors.white, size: 18),
+                        child: Icon(Icons.verified_user_outlined,
+                            color: warn ? AppColors.textDark : Colors.white,
+                            size: 18),
                       ),
                   ],
                 ),
@@ -117,6 +119,8 @@ class LicenseBanner extends StatelessWidget {
             ),
           ),
         ),
+        Expanded(child: Builder(builder: (context) =>
+            MediaQuery.removePadding(context: context, removeTop: true, child: child))),
       ],
     );
   }

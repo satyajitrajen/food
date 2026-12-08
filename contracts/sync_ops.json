@@ -53,8 +53,8 @@
     },
     "shift.close": {
       "method": "POST", "path": "/api/v1/shifts/current/close", "model": "ShiftCloseReq", "idempotent": true,
-      "payload": {"outlet_id": "out-1", "counted_paise": 480000, "notes": "short 200", "denominations": {"d500": 9, "d200": 1, "d100": 1, "d50": 0, "d20": 3, "d10": 2, "coins_paise": 1500}},
-      "body": {"counted_paise": 480000, "notes": "short 200", "denominations": {"d500": 9, "d200": 1, "d100": 1, "d50": 0, "d20": 3, "d10": 2, "coins_paise": 1500}}
+      "payload": {"outlet_id": "out-1", "shift_id": "sh-1", "counted_paise": 480000, "notes": "short 200", "denominations": {"d500": 9, "d200": 1, "d100": 1, "d50": 0, "d20": 3, "d10": 2, "coins_paise": 1500}},
+      "body": {"shift_id": "sh-1", "counted_paise": 480000, "notes": "short 200", "denominations": {"d500": 9, "d200": 1, "d100": 1, "d50": 0, "d20": 3, "d10": 2, "coins_paise": 1500}}
     },
     "cash.move": {
       "method": "POST", "path": "/api/v1/shifts/current/cash-move", "model": "CashMoveReq", "idempotent": true,

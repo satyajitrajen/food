@@ -83,6 +83,11 @@ func (s *Server) Routes() http.Handler {
 	// Customer digital menu (public): the page a table QR opens.
 	r.Get("/m/{outletID}", s.handleCustomerMenu)
 
+	// Guest-facing takeaway Ready board (token in URL fragment only).
+	r.Get("/pickup", s.handleCounterDisplayPage)
+	r.Get("/pickup/board.js", s.handleCounterDisplayScript)
+	r.Get("/pickup/state", s.handleCounterDisplayState)
+
 	// Pre-login terminal bootstrap (org_code required; minimal fields).
 	r.With(deviceLimit).Get("/api/v1/outlets", s.handleListOutlets)
 	r.With(deviceLimit).Get("/api/v1/staff", s.handleListStaff)
@@ -96,11 +101,14 @@ func (s *Server) Routes() http.Handler {
 		r.Get("/me", s.handleSaaSMe)
 		r.Get("/org", s.handleSaaSOrg)
 		r.Post("/outlets", s.handleSaaSCreateOutlet)
+		r.Post("/menu/import", s.handleMerchantMenuImport)
 		r.With(s.announce("staff")).Post("/staff", s.handleSaaSCreateStaff)
 		r.Post("/subscription/cancel", s.handleSaaSCancelSubscription)
 		r.Post("/subscription/razorpay", s.handleOwnerStartSubscription)
 		r.Post("/subscription/manual-order", s.handleOwnerManualOrder)
 		r.Post("/subscription/apple", s.handleOwnerAppleSubscription)
+		r.Get("/org/pairing", s.handleOwnerPairing)
+		r.With(authLimit).Post("/org/owner-pin/reset", s.handleRecoverOwnerPIN)
 		r.Post("/org/rotate-code", s.handleRotateOrgCode)
 		r.Delete("/org", s.handleDeleteOrg)
 		r.Get("/invoices/{id}/pdf", s.handleOwnerInvoicePDF)
@@ -156,8 +164,14 @@ func (s *Server) Routes() http.Handler {
 		r.Get("/menu/{id}", s.handleGetMenuItem)
 		r.Get("/orders", s.handleListOrders)
 		r.Get("/orders/{id}", s.handleGetOrder)
+		// Resolving an intent never books a payment/refund or fires a ticket.
+		// Even an expired subscription must be able to confirm prior writes.
+		r.With(middleware.DenyRoles("kitchen")).Post("/orders/{id}/kot/resolve", s.resolveOrderIntent("kot"))
+		r.With(middleware.DenyRoles("kitchen", "waiter")).Post("/orders/{id}/pay/resolve", s.resolveOrderIntent("pay"))
+		r.With(middleware.DenyRoles("kitchen", "waiter")).Post("/orders/{id}/refund/resolve", s.resolveOrderIntent("refund"))
+		r.With(middleware.DenyRoles("kitchen")).Post("/order-drafts/resolve", s.handleResolveOrderDraft)
+		r.With(middleware.DenyRoles("kitchen")).Get("/counter/tickets", s.handleCounterTickets)
 		r.Get("/kots", s.handleListKOTs)
-		r.Patch("/kots/{id}", s.handlePatchKOT)
 		r.Get("/shifts/current", s.handleCurrentShift)
 		r.Get("/shifts", s.handleListShifts)
 		r.Get("/expenses", s.handleListExpenses)
@@ -176,12 +190,36 @@ func (s *Server) Routes() http.Handler {
 		r.Post("/attendance/clock-out", s.handleClockOut)
 		r.Get("/attendance", s.handleListAttendance)
 		r.Get("/settings", s.handleGetSettings)
+		// Read-only owner/POS-admin reconciliation stays available at wind-down.
+		r.With(middleware.RequireRole("admin")).Get("/reports/daily-close", s.handleDailyClose)
 
 		// Self-service profile: every signed-in staff member, incl. kitchen.
 		r.Get("/me", s.handleGetMe)
 		r.Patch("/me", s.handlePatchMe)
 		r.With(pinLimit).Post("/me/pin", s.handleChangeMyPIN)
 		r.Post("/me/avatar", s.handleUploadMenuImage)
+
+		// Wind down orders already taken and the drawer already opened.
+		// Keep tenant, role and audit checks even when billing has expired.
+		r.With(s.windDownGate()).Patch("/kots/{id}", s.handlePatchKOT)
+		r.Group(func(r chi.Router) {
+			r.Use(s.windDownGate())
+			r.Use(middleware.DenyRoles("kitchen"))
+			r.Use(s.auditMiddleware())
+
+			noWaiter := middleware.DenyRoles("waiter")
+			r.With(pinLimit).Post("/auth/verify-manager-pin", s.handleVerifyManagerPin)
+			r.Post("/orders/{id}/items/{itemId}/cancel", s.handleCancelOrderItem)
+			r.Post("/orders/{id}/kot", s.handleFireKOT)
+			r.Post("/orders/{id}/kot/submit", s.handleFireKOT)
+			r.Post("/orders/{id}/cancel", s.handleCancelOrder)
+			r.With(noWaiter).Post("/orders/{id}/pay", s.handlePay)
+			r.With(noWaiter).Post("/orders/{id}/pay/submit", s.handlePay)
+			r.With(noWaiter).Post("/orders/{id}/refund", s.handleRefund)
+			r.With(noWaiter).Post("/orders/{id}/refund/submit", s.handleRefund)
+			r.With(noWaiter).Post("/shifts/current/close", s.handleCloseShift)
+			r.With(noWaiter).Get("/reports/shift/{id}/zreport", s.handleZReport)
+		})
 
 		// ---- Writes & back-office — kitchen is denied; paid writes gated ----
 		r.Group(func(r chi.Router) {
@@ -192,8 +230,6 @@ func (s *Server) Routes() http.Handler {
 			manager := middleware.RequireRole("manager")
 			// Money and drawer operations are cashier+ (waiters take orders only).
 			noWaiter := middleware.DenyRoles("waiter")
-
-			r.With(pinLimit).Post("/auth/verify-manager-pin", s.handleVerifyManagerPin)
 
 			// Staff + outlet profile (admin/manager)
 			r.With(manager, s.announce("staff")).Post("/staff", s.handleCreateStaff)
@@ -218,18 +254,15 @@ func (s *Server) Routes() http.Handler {
 
 			// Orders
 			r.Post("/orders", s.handleCreateOrder)
+			r.Post("/order-drafts/submit", s.handleSubmitOrderDraft)
+			r.With(noWaiter).Post("/counter/tickets/{id}", s.handleSetCounterTicket)
+			r.With(noWaiter).Post("/counter/display", s.handleCreateCounterDisplay)
 			r.Patch("/orders/{id}", s.handlePatchOrder)
 			r.Post("/orders/{id}/items", s.handleAddOrderItem)
 			r.Patch("/orders/{id}/items/{itemId}", s.handlePatchOrderItem)
-			r.Post("/orders/{id}/items/{itemId}/cancel", s.handleCancelOrderItem)
-			r.Post("/orders/{id}/kot", s.handleFireKOT)
-			r.Post("/orders/{id}/cancel", s.handleCancelOrder)
-			r.With(noWaiter).Post("/orders/{id}/pay", s.handlePay)
-			r.With(noWaiter).Post("/orders/{id}/refund", s.handleRefund)
 
 			// Shifts & cash
 			r.With(noWaiter).Post("/shifts/open", s.handleOpenShift)
-			r.With(noWaiter).Post("/shifts/current/close", s.handleCloseShift)
 			r.With(noWaiter).Post("/shifts/current/cash-move", s.handleCashMove)
 
 			// Expenses / Customers
@@ -255,10 +288,8 @@ func (s *Server) Routes() http.Handler {
 
 			// Settings & reports
 			r.With(manager).Put("/settings", s.handlePutSettings)
-			// Overall revenue dashboard is Admin-only; the shift Z-report
-			// stays reachable by manager/cashier for close-shift.
+			// Overall revenue dashboard is Admin-only.
 			r.With(middleware.RequireRole("admin")).Get("/reports/dashboard", s.handleDashboardReport)
-			r.Get("/reports/shift/{id}/zreport", s.handleZReport)
 		})
 	})
 

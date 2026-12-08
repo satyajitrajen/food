@@ -30,7 +30,7 @@ export const Footer: React.FC = () => {
               <img src="/logo.png" alt="Hishobkr" style={{ height: '36px', width: 'auto', display: 'block' }} />
             </div>
             <p>
-              The offline-first restaurant POS engineered for Indian dining, cafés, and QSRs. Fast billing, instant KOTs, and billing that keeps working offline.
+              A cloud-based restaurant POS for Indian dining, cafés, and QSRs. Take orders, send KOTs, and settle bills on connected devices.
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

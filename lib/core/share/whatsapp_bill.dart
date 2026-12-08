@@ -78,7 +78,7 @@ String buildWhatsAppBillText({
     if (item.itemNote != null && item.itemNote!.isNotEmpty) {
       b.writeln('   Note: ${item.itemNote}');
     }
-    b.writeln('   ${money(item.unitPrice * item.quantity)}');
+    b.writeln('   ${money(item.totalPrice)}');
   }
   b.writeAll(['', '-' * 40]);
 
@@ -98,7 +98,8 @@ String buildWhatsAppBillText({
   }
   if (order.isTaxInclusive) {
     b.writeln('Incl. GST (${order.taxPercent.toStringAsFixed(1)}%)');
-  } else if (order.computedTax > 0) {
+  }
+  if (order.computedTax > 0) {
     b.writeln('CGST:            ${money(order.cgst)}');
     b.writeln('SGST:            ${money(order.sgst)}');
   }

@@ -38,9 +38,9 @@ export const TermsPage: React.FC = () => {
           <li>Accurately declare opening cash and blind cash counts during shift open and closing reconciliation.</li>
         </ul>
 
-        <h2>3. Offline Durability & Cloud Synchronization</h2>
+        <h2>3. Connectivity & Cloud Storage</h2>
         <p>
-          Hishobkr is engineered to operate seamlessly during network failures using a local outbox. However, Merchants are responsible for ensuring that devices are periodically connected to a functional internet connection to synchronize offline transaction queues, update menus and tax settings, and maintain cloud backups.
+          Hishobkr requires an internet connection to record orders, send kitchen tickets, settle bills, and update settings. If a connection is interrupted, reconnect and check whether an action was recorded before attempting it again.
         </p>
 
         <h2>4. Hardware Compatibility</h2>

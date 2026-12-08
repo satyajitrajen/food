@@ -13,6 +13,7 @@ import '../../widgets/confirm_dialog.dart';
 import '../../widgets/system_insets.dart';
 import '../cart/cart_view.dart';
 import '../order_flow/table_selection_screen.dart';
+import '../settings/menu_admin_screen.dart';
 
 class PosMenuScreen extends StatefulWidget {
   const PosMenuScreen({super.key});
@@ -37,14 +38,14 @@ class _PosMenuScreenState extends State<PosMenuScreen> {
   void _handleItemTap(BuildContext context, MenuItem item, PosProvider provider,
       {bool customise = false}) {
     if (_adding) return;
-    if (provider.activeOrder == null && !provider.canTakeOrders) {
+    if (!provider.canTakeOrders) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        content: Text('Subscription ended — subscribe in Settings → Subscription to take new orders. '
-            'Open bills can still be served and closed.'),
+        content: Text('New orders and added items are paused. Contact your account owner.'),
         duration: Duration(seconds: 4),
       ));
       return;
     }
+    if (!item.isAvailable) return;
     if (!customise && !item.hasVariants && !item.hasModifiers) {
       provider.addToCart(item);
       return;
@@ -54,8 +55,16 @@ class _PosMenuScreenState extends State<PosMenuScreen> {
       context,
       item: item,
       onConfirm: (variant, modifiers, note, qty) {
+        final current = provider.menuItems.where((dish) => dish.id == item.id).firstOrNull;
+        if (!context.mounted) return;
+        if (current == null || !current.isAvailable) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('${item.name} is no longer available.')),
+          );
+          return;
+        }
         provider.addToCart(
-          item,
+          current,
           variant: variant,
           modifiers: modifiers,
           note: note,
@@ -276,6 +285,28 @@ class _PosMenuScreenState extends State<PosMenuScreen> {
                 final items = provider.filteredMenuItems;
 
                 if (items.isEmpty) {
+                  if (provider.menuItems.isEmpty) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text('No dishes have been added to this outlet.'),
+                            if (provider.canManage && provider.canTakeOrders)
+                              TextButton(
+                                onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute(builder: (_) => const MenuAdminScreen()),
+                                ),
+                                child: const Text('Add your first dish'),
+                              )
+                            else
+                              const Text('Ask your account owner to set up the menu.'),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
                   return const Center(
                     child: Text('No dishes match your search or filters.', style: TextStyle(color: AppColors.textMuted)),
                   );
@@ -370,6 +401,7 @@ class _PosMenuScreenState extends State<PosMenuScreen> {
 
   Widget _buildDishCard(BuildContext context, MenuItem item, PosProvider provider, {bool showPhoto = true}) {
     // Count how many of this item are currently in cart
+    final canAdd = item.isAvailable && provider.canTakeOrders;
     final cartQty = provider.activeOrder?.items
             .where((i) => !i.isCancelled && i.menuItem.id == item.id)
             .fold(0, (sum, i) => sum + i.quantity) ??
@@ -379,8 +411,8 @@ class _PosMenuScreenState extends State<PosMenuScreen> {
       color: Colors.transparent,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
-        onTap: () => _handleItemTap(context, item, provider),
-        onLongPress: () => _handleItemTap(context, item, provider, customise: true),
+        onTap: canAdd ? () => _handleItemTap(context, item, provider) : null,
+        onLongPress: canAdd ? () => _handleItemTap(context, item, provider, customise: true) : null,
         borderRadius: BorderRadius.circular(16),
         child: Container(
           decoration: BoxDecoration(
@@ -509,7 +541,12 @@ class _PosMenuScreenState extends State<PosMenuScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
                       ),
-                      if (item.hasVariants || item.hasModifiers)
+                      if (!item.isAvailable)
+                        const Text(
+                          'Sold out',
+                          style: TextStyle(color: AppColors.textDark, fontSize: 10, fontWeight: FontWeight.w700),
+                        )
+                      else if (item.hasVariants || item.hasModifiers)
                         const Text(
                           'Customizable',
                           style: TextStyle(color: AppColors.primaryGreen, fontSize: 10, fontWeight: FontWeight.w600),
@@ -523,7 +560,7 @@ class _PosMenuScreenState extends State<PosMenuScreen> {
                         formatInr(item.price),
                         style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: AppColors.textDark),
                       ),
-                      if (cartQty == 0)
+                      if (cartQty == 0 && canAdd)
                         InkWell(
                           onTap: () => _handleItemTap(context, item, provider),
                           borderRadius: BorderRadius.circular(8),
@@ -544,7 +581,7 @@ class _PosMenuScreenState extends State<PosMenuScreen> {
                             ),
                           ),
                         )
-                      else
+                      else if (cartQty > 0)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                           decoration: BoxDecoration(
@@ -597,13 +634,14 @@ class _PosMenuScreenState extends State<PosMenuScreen> {
                                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 13),
                                 ),
                               ),
-                              InkWell(
-                                onTap: () => _handleItemTap(context, item, provider),
-                                child: const Padding(
-                                  padding: EdgeInsets.symmetric(horizontal: 4),
-                                  child: Icon(Icons.add, size: 16, color: Colors.white),
+                              if (canAdd)
+                                InkWell(
+                                  onTap: () => _handleItemTap(context, item, provider),
+                                  child: const Padding(
+                                    padding: EdgeInsets.symmetric(horizontal: 4),
+                                    child: Icon(Icons.add, size: 16, color: Colors.white),
+                                  ),
                                 ),
-                              ),
                               ],
                             ),
                           ),

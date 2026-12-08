@@ -66,7 +66,7 @@ export const PrivacyPolicyPage: React.FC = () => {
 
         <ul>
           <li>
-            <strong>INTERNET & ACCESS_NETWORK_STATE:</strong> Needed to sync offline order queues to the cloud backend when connectivity is detected, receive live KOT updates, and print to network (LAN/Wi-Fi) receipt printers.
+            <strong>INTERNET & ACCESS_NETWORK_STATE:</strong> Needed to save and retrieve orders and bills on the cloud backend, receive live KOT updates, and print to network (LAN/Wi-Fi) receipt printers.
           </li>
           <li>
             <strong>POST_NOTIFICATIONS & VIBRATE:</strong> Used to alert staff about new KOTs and orders that are ready to serve.
@@ -79,18 +79,18 @@ export const PrivacyPolicyPage: React.FC = () => {
           </li>
         </ul>
 
-        <h2>3. Offline-First Architecture & Data Durability</h2>
+        <h2>3. Cloud Storage & Device Settings</h2>
         <div className="policy-box">
           <Database size={24} style={{ color: 'var(--brand-primary)', marginBottom: '8px' }} />
           <h4>Local Device Storage</h4>
           <p style={{ margin: 0, fontSize: '0.95rem' }}>
-            To withstand Indian broadband and power outages, Hishobkr persists your operational data to the app&apos;s private storage on the device. When offline, transactions queue safely on the device and automatically sync via idempotent requests once a network connection is re-established.
+            Hishobkr stores settings such as terminal and printer configuration on your device. Orders and bills are saved to the server and require an internet connection.
           </p>
         </div>
 
         <h2>4. Data Retention & Statutory Accounting</h2>
         <p>
-          In accordance with Indian tax regulations (CGST & SGST Rules), detailed tax invoice records, credit notes, and shift Z-reports are retained for a minimum statutory period of 72 months (6 years). Temporary offline sync queues are purged immediately once cloud acknowledgement is confirmed.
+          In accordance with Indian tax regulations (CGST & SGST Rules), detailed tax invoice records, credit notes, and shift Z-reports are retained for a minimum statutory period of 72 months (6 years).
         </p>
 
         <h2>5. Your Rights & Data Deletion Requests</h2>
