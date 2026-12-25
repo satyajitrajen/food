@@ -35,10 +35,10 @@ interface HomePageProps {
 
 /* ---------- small building blocks ---------- */
 
-const Phone: React.FC<{ src: string; alt: string; className?: string; eager?: boolean }> = ({ src, alt, className = '', eager }) => (
+const Phone: React.FC<{ src: string; alt: string; className?: string; eager?: boolean; main?: boolean }> = ({ src, alt, className = '', eager, main }) => (
   <div className={`h-phone ${className}`}>
     <div className="h-phone-notch" aria-hidden="true" />
-    <img src={src} alt={alt} loading={eager ? 'eager' : 'lazy'} />
+    <img src={src} alt={alt} width={598} height={1300} loading={eager ? 'eager' : 'lazy'} {...(main ? { fetchpriority: 'high' } : {})} />
   </div>
 );
 
@@ -138,7 +138,7 @@ const STEPS = [
     title: 'Set Up Your Restaurant',
     text: `Create your restaurant from the web or the app and start a ${PLAN.trialDays}-day free trial. No card needed. Add your GSTIN, tax rate, UPI ID and outlet details once.`,
     points: ['Owner console on the web', 'Up to 5 outlets on one account', 'GST (CGST/SGST) on every bill'],
-    img: '/images/app/more.png',
+    img: '/images/app/more.webp',
     alt: 'Hishobkr restaurant operations screen',
     chip: 'Restaurant profile, tax, UPI & printers',
   },
@@ -146,7 +146,7 @@ const STEPS = [
     title: 'Add Your Menu & Tables',
     text: 'Build your menu with categories, prices, variants and add-ons, and switch items off when they run out. Lay out your sections and tables with seat counts.',
     points: ['Variants & modifiers', 'Veg / non-veg markers', 'Customer menu QR for guests'],
-    img: '/images/app/menu.png',
+    img: '/images/app/menu.webp',
     alt: 'Hishobkr menu management screen',
     chip: 'Butter Chicken · ₹190 · 2 variants',
   },
@@ -154,7 +154,7 @@ const STEPS = [
     title: 'Take Orders & Send KOTs',
     text: 'Take dine-in, takeaway and delivery orders from the same screen. Pick a table, add items and send the KOT straight to the kitchen printer or display.',
     points: ['Move & merge tables', 'Running orders at a glance', 'Ready-to-serve alerts'],
-    img: '/images/app/tables.png',
+    img: '/images/app/tables.webp',
     alt: 'Hishobkr floor tables screen',
     chip: '8 Free / 8 Total',
   },
@@ -162,7 +162,7 @@ const STEPS = [
     title: 'Bill, Collect & Close the Day',
     text: 'Collect by cash, UPI, card or split payment, give credit to regulars, and share the bill on WhatsApp. Close the shift with a cash count and Z-report.',
     points: ['Split & credit (pay later) bills', 'Discounts, charges & refunds', 'Expenses & cash in/out'],
-    img: '/images/app/pos.png',
+    img: '/images/app/pos.webp',
     alt: 'Hishobkr POS billing screen',
     chip: 'Cash · UPI · Card · Split',
   },
@@ -208,9 +208,9 @@ const Hero: React.FC<{ onOpenDemo: () => void }> = ({ onOpenDemo }) => {
 
       <div className="h-hero-stage">
         <div className="h-hero-sun" aria-hidden="true" />
-        <Phone src="/images/app/tables.png" alt="Floor tables screen" className="is-left" eager />
-        <Phone src="/images/app/pos.png" alt="POS billing screen" className="is-center" eager />
-        <Phone src="/images/app/menu.png" alt="Menu management screen" className="is-right" eager />
+        <Phone src="/images/app/tables.webp" alt="Floor tables screen" className="is-left" eager />
+        <Phone src="/images/app/pos.webp" alt="POS billing screen" className="is-center" eager main />
+        <Phone src="/images/app/menu.webp" alt="Menu management screen" className="is-right" eager />
       </div>
 
       <div className="h-ribbon" aria-label="What Hishobkr does">
@@ -246,7 +246,7 @@ const Benefits: React.FC = () => (
             </article>
           ))}
         </div>
-        <Phone src="/images/app/more.png" alt="Hishobkr restaurant operations screen" className="is-feature" />
+        <Phone src="/images/app/more.webp" alt="Hishobkr restaurant operations screen" className="is-feature" />
         <div className="h-benefit-col">
           {BENEFITS_RIGHT.map((b) => (
             <article className="h-card" key={b.title}>
@@ -352,8 +352,8 @@ const CtaBand: React.FC = () => {
         </div>
         <div className="h-cta-visual">
           <div className="h-hero-sun is-small" aria-hidden="true" />
-          <Phone src="/images/app/tables.png" alt="Hishobkr tables screen" className="is-cta-back" />
-          <Phone src="/images/app/pos.png" alt="Hishobkr POS screen" className="is-cta" />
+          <Phone src="/images/app/tables.webp" alt="Hishobkr tables screen" className="is-cta-back" />
+          <Phone src="/images/app/pos.webp" alt="Hishobkr POS screen" className="is-cta" />
         </div>
       </div>
     </section>

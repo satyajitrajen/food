@@ -3,7 +3,9 @@
 export const site = {
   "url": "https://hishobkr.nexorytechnologies.com",
   "name": "Hishobkr",
-  "image": "/logo.png"
+  "image": "/share.png",
+  // Built files to fetch early, by the start of their name: the fonts used at the top of the page.
+  "preload": ["poppins-400-latin-v", "poppins-600-latin-v", "poppins-700-latin-v", "poppins-800-latin-v"]
 }
 
 const app = {

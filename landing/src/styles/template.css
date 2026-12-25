@@ -11,8 +11,8 @@
   --bg-surface-soft: #F9F9F9;
   --text-heading: #0B0B0F;
   --text-body: #374151;
-  --text-muted: #6B7280;
-  --text-subtle: #9CA3AF;
+  --text-muted: #5C6370;
+  --text-subtle: #646B78;
 }
 
 body { background: #FFFFFF; padding: 0; font-family: 'Poppins', var(--font-body), sans-serif; }
@@ -766,7 +766,7 @@ section[id], .section-header { scroll-margin-top: 84px; }
   flex-direction: column;
   font-size: 0.68rem;
   font-weight: 700;
-  color: #9CA3AF;
+  color: #646B78;
   text-transform: uppercase;
   line-height: 1.2;
 }

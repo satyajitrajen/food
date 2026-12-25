@@ -332,7 +332,7 @@
 .h-cta-copy { padding-bottom: 88px; }
 .h-cta .h-eyebrow { background: #fff; color: var(--h-green); }
 .h-cta-copy h2 { margin: 18px 0 12px; font-size: clamp(1.8rem, 3.6vw, 2.6rem); font-weight: 600; letter-spacing: -0.02em; }
-.h-cta-copy p { margin: 0 0 32px; max-width: 480px; color: rgba(255, 255, 255, 0.85); line-height: 1.65; }
+.h-cta-copy p { margin: 0 0 32px; max-width: 480px; color: rgba(255, 255, 255, 0.95); line-height: 1.65; }
 .h-cta-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .h-cta-card {
   display: flex;

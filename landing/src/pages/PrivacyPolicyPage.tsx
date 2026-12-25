@@ -6,7 +6,7 @@ export const PrivacyPolicyPage: React.FC = () => {
   const { navigate } = useRouter();
 
   return (
-    <div className="policy-page container">
+    <main className="policy-page container">
       <button onClick={() => navigate('/')} className="btn btn-secondary" style={{ marginBottom: '28px' }}>
         <ArrowLeft size={16} /> Back to Hishobkr Home
       </button>
@@ -30,7 +30,7 @@ export const PrivacyPolicyPage: React.FC = () => {
 
         <div className="policy-box">
           <ShieldCheck size={24} style={{ color: 'var(--emerald-herbal)', marginBottom: '8px' }} />
-          <h4>Privacy Promise</h4>
+          <p><strong>Privacy Promise</strong></p>
           <p style={{ margin: 0, fontSize: '0.95rem' }}>
             Hishobkr does not sell, rent, or monetize your restaurant&apos;s customer lists, sales records, or billing information to third-party advertisers or data brokers.
           </p>
@@ -82,7 +82,7 @@ export const PrivacyPolicyPage: React.FC = () => {
         <h2>3. Cloud Storage & Device Settings</h2>
         <div className="policy-box">
           <Database size={24} style={{ color: 'var(--brand-primary)', marginBottom: '8px' }} />
-          <h4>Local Device Storage</h4>
+          <p><strong>Local Device Storage</strong></p>
           <p style={{ margin: 0, fontSize: '0.95rem' }}>
             Hishobkr stores settings such as terminal and printer configuration on your device. Orders and bills are saved to the server and require an internet connection.
           </p>
@@ -115,6 +115,6 @@ export const PrivacyPolicyPage: React.FC = () => {
           Location: Pune, Maharashtra, India
         </p>
       </div>
-    </div>
+    </main>
   );
 };

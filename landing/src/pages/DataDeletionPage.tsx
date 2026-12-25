@@ -6,7 +6,7 @@ export const DataDeletionPage: React.FC = () => {
   const { navigate } = useRouter();
 
   return (
-    <div className="policy-page container">
+    <main className="policy-page container">
       <button onClick={() => navigate('/')} className="btn btn-secondary" style={{ marginBottom: '28px' }}>
         <ArrowLeft size={16} /> Back to Hishobkr Home
       </button>
@@ -65,7 +65,7 @@ export const DataDeletionPage: React.FC = () => {
         <h2>3. Data Retention Exceptions (Statutory Tax Compliance)</h2>
         <div className="policy-box" style={{ borderLeftColor: 'var(--color-warning)' }}>
           <AlertTriangle size={24} style={{ color: 'var(--color-warning)', marginBottom: '8px' }} />
-          <h4>Statutory Invoicing Retention Notice</h4>
+          <p><strong>Statutory Invoicing Retention Notice</strong></p>
           <p style={{ margin: 0, fontSize: '0.95rem' }}>
             Under Section 36 of the Central Goods and Services Tax (CGST) Act, 2017, registered businesses are legally obligated to maintain tax invoices, credit notes, and annual financial turnover records for a mandatory statutory period (up to 72 months). 
           </p>
@@ -84,6 +84,6 @@ export const DataDeletionPage: React.FC = () => {
           For urgent queries regarding data protection, contact our Data Protection Officer at <a href="mailto:hishobkr@nexorytechnologies.com" style={{ color: 'var(--brand-primary)', fontWeight: 600 }}>hishobkr@nexorytechnologies.com</a>.
         </p>
       </div>
-    </div>
+    </main>
   );
 };

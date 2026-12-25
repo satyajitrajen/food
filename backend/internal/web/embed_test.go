@@ -44,6 +44,17 @@ func TestRouteFile(t *testing.T) {
 	}
 }
 
+func TestCacheFor(t *testing.T) {
+	for name, want := range map[string]string{
+		"assets/index-a1b2.js": "public, max-age=31536000, immutable", "index.html": "no-cache",
+		"404.html": "no-cache", "share.png": "public, max-age=86400", "robots.txt": "public, max-age=86400",
+	} {
+		if got := cacheFor(name); got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
+	}
+}
+
 func TestHandlerNeverSwallowsAPIRoutes(t *testing.T) {
 	h := Handler()
 	for _, p := range []string{"/api/v1/outlets", "/media/menu/x.png", "/healthz", "/ws"} {

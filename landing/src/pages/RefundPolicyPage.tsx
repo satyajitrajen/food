@@ -6,7 +6,7 @@ export const RefundPolicyPage: React.FC = () => {
   const { navigate } = useRouter();
 
   return (
-    <div className="policy-page container">
+    <main className="policy-page container">
       <button onClick={() => navigate('/')} className="btn btn-secondary" style={{ marginBottom: '28px' }}>
         <ArrowLeft size={16} /> Back to Hishobkr Home
       </button>
@@ -55,6 +55,6 @@ export const RefundPolicyPage: React.FC = () => {
           To process a cancellation or refund, email our accounts desk at <a href="mailto:hishobkr@nexorytechnologies.com" style={{ color: 'var(--brand-primary)', fontWeight: 600 }}>hishobkr@nexorytechnologies.com</a> with your Outlet ID and Tax Invoice Number.
         </p>
       </div>
-    </div>
+    </main>
   );
 };

@@ -6,7 +6,7 @@ export const TermsPage: React.FC = () => {
   const { navigate } = useRouter();
 
   return (
-    <div className="policy-page container">
+    <main className="policy-page container">
       <button onClick={() => navigate('/')} className="btn btn-secondary" style={{ marginBottom: '28px' }}>
         <ArrowLeft size={16} /> Back to Hishobkr Home
       </button>
@@ -68,6 +68,6 @@ export const TermsPage: React.FC = () => {
           For legal inquiries or notices, reach out to <a href="mailto:hishobkr@nexorytechnologies.com" style={{ color: 'var(--brand-primary)', fontWeight: 600 }}>hishobkr@nexorytechnologies.com</a>.
         </p>
       </div>
-    </div>
+    </main>
   );
 };

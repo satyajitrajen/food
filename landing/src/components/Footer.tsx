@@ -27,7 +27,7 @@ export const Footer: React.FC = () => {
           {/* Brand Col */}
           <div className="footer-brand">
             <div style={{ marginBottom: '16px' }}>
-              <img src="/logo.png" alt="Hishobkr" style={{ height: '36px', width: 'auto', display: 'block' }} />
+              <img src="/logo-378.webp" alt="Hishobkr" width={378} height={126} style={{ height: '36px', width: 'auto', display: 'block' }} />
             </div>
             <p>
               A cloud-based restaurant POS for Indian dining, cafés, and QSRs. Take orders, send KOTs, and settle bills on connected devices.
@@ -46,7 +46,7 @@ export const Footer: React.FC = () => {
 
           {/* Product Col */}
           <div>
-            <h4 className="footer-heading">Product</h4>
+            <h3 className="footer-heading">Product</h3>
             <ul className="footer-links">
               <li>
                 <a href="#features" onClick={(e) => handleSection(e, 'features')}>
@@ -68,7 +68,7 @@ export const Footer: React.FC = () => {
 
           {/* Legal Col */}
           <div>
-            <h4 className="footer-heading">Legal</h4>
+            <h3 className="footer-heading">Legal</h3>
             <ul className="footer-links">
               <li>
                 <a href="/privacy-policy" onClick={(e) => handleLink(e, '/privacy-policy')}>
@@ -95,7 +95,7 @@ export const Footer: React.FC = () => {
 
           {/* Connect Col */}
           <div>
-            <h4 className="footer-heading">Connect</h4>
+            <h3 className="footer-heading">Connect</h3>
             <ul className="footer-links">
               {WHATSAPP_NUMBER ? (
                 <li>
@@ -130,7 +130,7 @@ export const Footer: React.FC = () => {
         {/* Footer Bottom */}
         <div className="footer-bottom">
           <div>
-            &copy; {new Date().getFullYear()} Hishobkr Technologies India. All rights reserved.
+            &copy; {new Date().getFullYear()} Hishobkr Technologies India. All rights reserved. Made by <a href="https://nexorytechnologies.com/" style={{ textDecoration: 'underline' }}>Nexory Technologies</a>.
           </div>
           <div style={{ display: 'flex', gap: '20px' }}>
             <a href="/privacy-policy" onClick={(e) => handleLink(e, '/privacy-policy')} style={{ color: 'var(--text-dim)' }}>

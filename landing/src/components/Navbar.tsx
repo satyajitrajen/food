@@ -81,7 +81,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenDemo }) => {
       <nav className="t-header-inner" aria-label="Main">
         {/* Brand */}
         <a href="/" onClick={(e) => { e.preventDefault(); setMenuOpen(false); navigate('/'); }} className="t-brand" aria-label="Hishobkr Home">
-          <img src="/logo.png" alt="Hishobkr" className="t-brand-logo" />
+          <img src="/logo-378.webp" alt="Hishobkr" width={378} height={126} className="t-brand-logo" />
         </a>
 
         {/* Center links (desktop) */}

@@ -61,9 +61,23 @@ func Handler() http.Handler {
 			ct = "application/octet-stream"
 		}
 		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", cacheFor(name))
 		w.WriteHeader(status)
 		_, _ = w.Write(body)
 	})
+}
+
+// cacheFor says how long browsers may keep a file. Names under assets/ change
+// with their content; pages must always be the latest.
+func cacheFor(name string) string {
+	switch {
+	case strings.HasPrefix(name, "assets/"):
+		return "public, max-age=31536000, immutable"
+	case strings.HasSuffix(name, ".html"):
+		return "no-cache"
+	default:
+		return "public, max-age=86400"
+	}
 }
 
 // routeFile picks the page for a path that is not a file in the build.
