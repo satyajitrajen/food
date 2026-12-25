@@ -1,7 +1,10 @@
 // Hishobkr Console API layer — talks to the Go SaaS backend.
 function apiBaseUrl(): string {
   const env = (import.meta as any).env;
-  return (env && env.VITE_FOODPOS_API_URL) || 'https://food.nexorytechnologies.com';
+  if (env && env.VITE_FOODPOS_API_URL) return env.VITE_FOODPOS_API_URL;
+  // The same server answers on hishobkr.*; calling food.* from there is blocked by CORS.
+  if (typeof window !== 'undefined' && window.location.hostname === 'hishobkr.nexorytechnologies.com') return '';
+  return 'https://food.nexorytechnologies.com';
 }
 export const API_BASE: string = apiBaseUrl();
 

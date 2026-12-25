@@ -17,15 +17,16 @@ const RouterContext = createContext<RouterContextType>({
   navigate: () => {},
 });
 
-export const RouterProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const RouterProvider: React.FC<{ children: React.ReactNode; ssrPath?: string }> = ({ children, ssrPath }) => {
   const getCleanPath = (): string => {
+    // Prerendering: there is no window.
+    if (ssrPath) return ssrPath;
     // Check hash first (e.g. #/privacy-policy or #privacy-policy) for static hosting compatibility
     const hash = window.location.hash.replace(/^#\/?/, '/');
     if (hash && hash !== '/') {
       return hash.startsWith('/') ? hash : `/${hash}`;
     }
-    const path = window.location.pathname;
-    return path || '/';
+    return window.location.pathname.replace(/(.)\/+$/, '$1') || '/';
   };
 
   const [currentPath, setCurrentPath] = useState<string>(getCleanPath());
@@ -44,6 +45,11 @@ export const RouterProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const navigate = (path: RoutePath | string) => {
+    // The owner console lives on one address, so sign-ins and payments stay together.
+    if (path.startsWith('/console') && window.location.hostname === 'hishobkr.nexorytechnologies.com') {
+      window.location.assign(`https://food.nexorytechnologies.com${path}`);
+      return;
+    }
     try {
       window.history.pushState({}, '', path);
     } catch {

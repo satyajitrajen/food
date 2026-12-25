@@ -1,7 +1,8 @@
 // Package web embeds the built FoodPOS landing + console site and serves it
 // at "/". API/media/ws routes are untouched — this handler only sees requests
 // that matched nothing else (chi catch-all), so "/console/..." deep links and
-// any marketing route fall back to index.html (SPA).
+// marketing routes work. Marketing pages are prerendered (<path>.html), the
+// console gets the empty app.html shell, and unknown paths are real 404s.
 //
 // The embedded files live in webroot/ (gitignored) and are produced by
 // `make web` (builds ../landing then copies dist/).
@@ -35,14 +36,14 @@ func Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		status := http.StatusOK
 		name := strings.TrimPrefix(path, "/")
 		if name == "" {
 			name = "index.html"
 		}
 		f, err := sub.Open(name)
 		if err != nil {
-			// SPA fallback for client-side routes (e.g. /console).
-			name = "index.html"
+			name, status = routeFile(sub, strings.Trim(path, "/"))
 			f, err = sub.Open(name)
 			if err != nil {
 				http.NotFound(w, r)
@@ -60,6 +61,26 @@ func Handler() http.Handler {
 			ct = "application/octet-stream"
 		}
 		w.Header().Set("Content-Type", ct)
+		w.WriteHeader(status)
 		_, _ = w.Write(body)
 	})
+}
+
+// routeFile picks the page for a path that is not a file in the build.
+func routeFile(site fs.FS, route string) (string, int) {
+	has := func(name string) bool {
+		info, err := fs.Stat(site, name)
+		return err == nil && !info.IsDir()
+	}
+	first, _, _ := strings.Cut(route, "/")
+	if (first == "console" || route == "reset" || route == "verify") && has("app.html") {
+		return "app.html", http.StatusOK
+	}
+	if has(route + ".html") {
+		return route + ".html", http.StatusOK
+	}
+	if has("404.html") {
+		return "404.html", http.StatusNotFound
+	}
+	return "index.html", http.StatusOK
 }

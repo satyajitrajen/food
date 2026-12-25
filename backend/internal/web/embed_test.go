@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestHandlerServesRootAndSPAFallback(t *testing.T) {
@@ -24,6 +25,22 @@ func TestHandlerServesRootAndSPAFallback(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/console/login", nil))
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Hishobkr") {
 		t.Fatalf("console route: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRouteFile(t *testing.T) {
+	site := fstest.MapFS{"index.html": {}, "app.html": {}, "terms.html": {}, "404.html": {}, "images/a.png": {}}
+	for _, c := range []struct {
+		route, file string
+		status      int
+	}{
+		{"console", "app.html", 200}, {"console/login", "app.html", 200}, {"reset", "app.html", 200},
+		{"verify", "app.html", 200}, {"terms", "terms.html", 200}, {"nope", "404.html", 404},
+		{"images", "404.html", 404}, {"assets/old.js", "404.html", 404},
+	} {
+		if f, s := routeFile(site, c.route); f != c.file || s != c.status {
+			t.Errorf("%s: got %s %d, want %s %d", c.route, f, s, c.file, c.status)
+		}
 	}
 }
 
