@@ -43,6 +43,6 @@ export const FAQS: FAQItem[] = [
   {
     id: 'faq-8',
     question: 'What does the plan include?',
-    answer: 'One plan at ₹1,999 per year: up to 5 outlets and 20 staff members, with a 7-day free trial. Start the trial from the owner console; you can enable auto-renew by UPI or card at any time.',
+    answer: 'Hishobkr is free right now for up to 5 outlets and 20 staff members, with no card needed. We will tell you at least 30 days before that changes. The usual price is ₹1,999 per year, and nothing is charged unless you choose a plan.',
   },
 ];

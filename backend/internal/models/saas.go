@@ -204,6 +204,9 @@ type OutletCreate struct {
 }
 
 type OrgDetail struct {
+	// FreeNow: using the app under the free offer; FreeUntil is its end, once set.
+	FreeNow      bool             `json:"free_now"`
+	FreeUntil    *time.Time       `json:"free_until"`
 	Org          Organization     `json:"org"`
 	Subscription *OrgSubscription `json:"subscription"`
 	Outlets      []Outlet         `json:"outlets"`

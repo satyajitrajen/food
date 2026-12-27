@@ -577,6 +577,19 @@ func (s *Store) GetEntitlement(ctx context.Context, orgID string) (*models.Entit
 		return nil, err
 	}
 	e := &models.Entitlement{Status: sub.Status, GraceDays: GraceDays}
+	if now := Now(); s.Free.On(now) && !blockedByAdmin(org.Status, sub.Status) {
+		// Installed apps read "active"; terminals renew this at every sign-in, and the
+		// 30 days let one keep working offline. It never runs past the offer's end.
+		until := now.AddDate(0, 0, 30)
+		if end := s.Free.End(); end != nil && end.Before(until) {
+			until = *end
+		}
+		if sub.Status == models.SubActive && sub.CurrentPeriodEnd != nil && sub.CurrentPeriodEnd.After(until) {
+			until = *sub.CurrentPeriodEnd
+		}
+		e.Status, e.ValidUntil = models.SubActive, until.AddDate(0, 0, GraceDays)
+		return e, nil
+	}
 	until := time.Time{}
 	switch sub.Status {
 	case models.SubTrial:
@@ -598,18 +611,34 @@ func (s *Store) GetEntitlement(ctx context.Context, orgID string) (*models.Entit
 	return e, nil
 }
 
+// blockedByAdmin reports whether the platform team suspended or closed the organization.
+// A free period does not lift that.
+func blockedByAdmin(orgStatus, subStatus string) bool {
+	return orgStatus == models.OrgSuspended || orgStatus == models.OrgClosed || subStatus == models.SubSuspended
+}
+
+// OnFreeOffer reports whether the organization uses the app under the free offer: anyone
+// not suspended or closed, and without a running paid plan.
+func (s *Store) OnFreeOffer(org *models.Organization, sub *models.OrgSubscription, now time.Time) bool {
+	paid := sub.Status == models.SubActive && sub.CurrentPeriodEnd != nil && sub.CurrentPeriodEnd.After(now)
+	return s.Free.On(now) && !paid && !blockedByAdmin(org.Status, sub.Status)
+}
+
 // EntitlementOK reports whether the org may perform paid writes right now.
 func (s *Store) EntitlementOK(ctx context.Context, orgID string) (bool, error) {
 	org, err := s.GetOrganization(ctx, orgID)
 	if err != nil {
 		return false, err
 	}
-	if org.Status == models.OrgSuspended || org.Status == models.OrgClosed || org.Status == models.OrgExpired {
-		return false, nil
-	}
 	sub, err := s.GetSubscription(ctx, orgID)
 	if err != nil {
 		return false, nil // missing subscription = not entitled
+	}
+	if s.Free.On(Now()) && !blockedByAdmin(org.Status, sub.Status) {
+		return true, nil
+	}
+	if org.Status == models.OrgSuspended || org.Status == models.OrgClosed || org.Status == models.OrgExpired {
+		return false, nil
 	}
 	// The status alone is not enough: the daily job may not have flipped an
 	// ended trial/period yet, so the dates are checked here (with the same

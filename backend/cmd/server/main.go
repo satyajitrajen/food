@@ -45,6 +45,7 @@ func main() {
 	}
 
 	st := store.New(database)
+	st.Free = cfg.Free
 	authMgr := auth.New(cfg.JWTSecret, cfg.BcryptCost)
 
 	// Every deployment needs the plan catalog (registration + billing).

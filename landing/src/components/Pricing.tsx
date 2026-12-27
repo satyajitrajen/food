@@ -22,7 +22,7 @@ export const Pricing: React.FC = () => {
     <section id="pricing" className="p-section">
       <div className="t-container">
         {/* Section Header */}
-        <h2 className="p-title">One simple plan</h2>
+        <h2 className="p-title">Free right now</h2>
 
         {/* Single Plan Card (Featured) */}
         <div className="p-grid">
@@ -39,24 +39,24 @@ export const Pricing: React.FC = () => {
                 />
               </svg>
               <h3 className="p-banner-title">{PLAN.shortName}</h3>
-              <span className="p-popular-badge">Annual</span>
+              <span className="p-popular-badge">Free offer</span>
             </div>
 
             <div className="p-card-featured-body">
               <p className="p-plan-desc">
-                Everything a full-service restaurant needs — one price, one year, no hidden fees.
+                Everything a full-service restaurant needs — free, with no card needed. We will tell you at least {PLAN.noticeDays} days before that changes.
               </p>
 
               <div className="p-price-box">
                 <div className="p-price-row">
-                  <span className="p-price-val">{PLAN.priceLabel}</span>
+                  <span className="p-price-val">₹0</span>
                   <div className="p-price-term">
-                    <span>INR /</span>
-                    <span>{PLAN.period}</span>
+                    <span>Usually</span>
+                    <span>{PLAN.priceLabel} / {PLAN.period}</span>
                   </div>
                 </div>
                 <button className="p-btn p-btn-primary" onClick={() => navigate(REGISTER_PATH)}>
-                  Start {PLAN.trialDays}-day free trial
+                  Start free
                 </button>
               </div>
 

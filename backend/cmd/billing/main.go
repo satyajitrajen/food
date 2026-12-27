@@ -19,6 +19,10 @@ import (
 
 func main() {
 	cfg := config.Load()
+	if cfg.FreeErr != nil {
+		slog.Error("bad FOODPOS_FREE_UNTIL", "err", cfg.FreeErr)
+		os.Exit(1)
+	}
 	database, err := db.Open(cfg.DSN)
 	if err != nil {
 		slog.Error("db open failed", "err", err)
@@ -30,6 +34,7 @@ func main() {
 		os.Exit(1)
 	}
 	st := store.New(database)
+	st.Free = cfg.Free
 	ctx := context.Background()
 	if err := st.SeedDefaultPlans(ctx); err != nil {
 		slog.Error("plan seed failed", "err", err)
@@ -43,6 +48,10 @@ func main() {
 	}
 	slog.Info("billing sweep complete", "expired", expired, "past_due", pastDue, "suspended", suspended)
 
+	if cfg.Free.On(store.Now()) {
+		slog.Info("renewal reminders skipped (free offer)")
+		return
+	}
 	sendReminders(ctx, st)
 }
 

@@ -246,7 +246,7 @@ const LoginPage: React.FC<{ deviceRecovery?: (session: ConsoleSession) => void }
         <p className="console-auth-foot">
           New here?{' '}
           <button type="button" className="console-link" onClick={() => navigate(`/console/register?plan=${PLAN.code}`)}>
-            Start a {PLAN.trialDays}-day free trial
+            Create a free account
           </button>
         </p>
       )}
@@ -446,7 +446,7 @@ const RegisterPage: React.FC = () => {
 
   if (info) {
     return (
-      <AuthCard title="Welcome to Hishobkr" hint={`Your ${PLAN.trialDays}-day free trial is live. Save these now:`}>
+      <AuthCard title="Welcome to Hishobkr" hint={"Your account is ready, and free to use right now. Save these now:"}>
         <div className="console-form">
           <CopyField label="Organization code (for app setup)" value={info.orgCode} />
           <div className="console-field">
@@ -471,7 +471,7 @@ const RegisterPage: React.FC = () => {
       hint={<>One outlet is created for you; add up to {PLAN.maxOutlets} from your dashboard.</>}
     >
       <p className="console-plan-pill">
-        {PLAN.name} · {PLAN.priceLabel}/{PLAN.period} · {PLAN.trialDays}-day free trial
+        Free right now · every feature · no card needed
       </p>
       {error && <div className="console-banner console-banner-error" role="alert">{error}</div>}
       <form className="console-form" onSubmit={submit}>
@@ -507,7 +507,7 @@ const RegisterPage: React.FC = () => {
           <input id="reg-gstin" className="console-input" autoCapitalize="characters" maxLength={15} value={form.gstin} onChange={set('gstin')} />
         </div>
         <button className="console-btn console-btn-primary console-btn-block" disabled={busy}>
-          {busy ? 'Creating…' : `Start ${PLAN.trialDays}-day free trial`}
+          {busy ? 'Creating…' : 'Create free account'}
         </button>
       </form>
       <p className="console-auth-foot">
@@ -520,6 +520,8 @@ const RegisterPage: React.FC = () => {
 
 // ================= Owner panel =================
 interface OwnerOrg {
+  free_now?: boolean;
+  free_until?: string | null;
   org: any;
   subscription: any;
   outlets: any[];
@@ -584,7 +586,9 @@ const OwnerPanel: React.FC = () => {
   const org = data.org;
   const sub = data.subscription || {};
   const plan = sub.plan || {};
-  const end = sub.status === 'trial' ? sub.trial_ends_at : sub.current_period_end || sub.trial_ends_at;
+  // Free offer: nothing to pay, and an end date only once one is set.
+  const freeNow = data.free_now === true;
+  const end = freeNow ? data.free_until : sub.status === 'trial' ? sub.trial_ends_at : sub.current_period_end || sub.trial_ends_at;
   const maxOutlets: number | undefined = typeof plan.max_outlets === 'number' ? plan.max_outlets : undefined;
   const maxStaff: number | undefined = typeof plan.max_staff === 'number' ? plan.max_staff : undefined;
   const outletsFull = maxOutlets !== undefined && data.outlets.length >= maxOutlets;
@@ -680,14 +684,14 @@ const OwnerPanel: React.FC = () => {
 
       <div className="console-cards" style={{ marginBottom: 18 }}>
         <div className="console-card console-stat">
-          <div className="stat-value stat-value-text">{statusLabel(sub.status)}</div>
-          <div className="stat-label">{planName(sub)}</div>
+          <div className="stat-value stat-value-text">{freeNow ? 'Free now' : statusLabel(sub.status)}</div>
+          <div className="stat-label">{freeNow ? 'Every feature included' : planName(sub)}</div>
         </div>
         <LimitStat used={data.outlets.length} max={maxOutlets} label="Outlets" />
         <LimitStat used={data.staff.length} max={maxStaff} label="Staff" />
         <div className="console-card console-stat">
-          <div className="stat-value stat-value-text">{fmtDate(end)}</div>
-          <div className="stat-label">{sub.status === 'trial' ? 'Trial ends' : sub.cancel_at_period_end ? 'Access ends' : 'Renews on'}</div>
+          <div className="stat-value stat-value-text">{freeNow && !end ? 'No end date' : fmtDate(end)}</div>
+          <div className="stat-label">{freeNow ? 'Free until' : sub.status === 'trial' ? 'Trial ends' : sub.cancel_at_period_end ? 'Access ends' : 'Renews on'}</div>
         </div>
       </div>
 
@@ -815,11 +819,17 @@ const OwnerPanel: React.FC = () => {
         <section className="console-card" aria-labelledby="sub-title">
           <h2 className="console-section-title" id="sub-title">Subscription</h2>
           <div className="console-row" style={{ marginBottom: 10 }}>
-            <span className={`console-badge badge-${sub.status ?? 'none'}`}>{statusLabel(sub.status)}</span>
+            <span className={`console-badge badge-${freeNow ? 'active' : sub.status ?? 'none'}`}>{freeNow ? 'Free now' : statusLabel(sub.status)}</span>
             {sub.cancel_at_period_end && <span className="console-badge badge-past_due">Cancels at period end</span>}
             {autoPayOn && <span className="console-badge badge-active">Auto-renew on</span>}
           </div>
-          {sub.cancel_at_period_end ? (
+          {freeNow ? (
+            <p className="console-text">
+              {end
+                ? `Hishobkr is free until ${fmtDate(end)}. After that, choose a plan to keep billing.`
+                : `Hishobkr is free right now. There is nothing to pay, and we will tell you at least ${PLAN.noticeDays} days before that changes.`}
+            </p>
+          ) : sub.cancel_at_period_end ? (
             <p className="console-text">
               Renewals are stopped. You keep full access until {fmtDate(end)}.
             </p>
@@ -834,7 +844,7 @@ const OwnerPanel: React.FC = () => {
               Auto-renew charges your plan each cycle via UPI or card. Cancel anytime; renewals stop after the current period.
             </p>
           )}
-          {!sub.cancel_at_period_end && (
+          {!freeNow && !sub.cancel_at_period_end && (
             <div className="console-row" style={{ gap: 8 }}>
               {sub.gateway_status !== 'active' && (
                 <button className="console-btn console-btn-primary console-btn-sm" disabled={busy}

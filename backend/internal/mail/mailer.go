@@ -68,8 +68,12 @@ func link(baseURL, path, token string) string {
 
 // ---- body helpers (plain text) ----
 
+// Welcome greets a new owner. trialDays is 0 for a paid plan and -1 during the free offer.
 func Welcome(name, orgName, baseURL, verifyToken string, trialDays int) string {
 	trial := "Your subscription is active."
+	if trialDays < 0 {
+		trial = "It is free to use right now, with every feature."
+	}
 	if trialDays > 0 {
 		trial = fmt.Sprintf("It is on a %d-day free trial.", trialDays)
 	}

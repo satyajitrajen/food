@@ -4,7 +4,7 @@ import {
   Check,
 } from 'lucide-react';
 import { useRouter } from '../router';
-import { PLAN, REGISTER_PATH } from '../data/plan';
+import { REGISTER_PATH } from '../data/plan';
 
 interface TemplateHeroProps {
   onOpenDemo: () => void;
@@ -53,7 +53,7 @@ export const TemplateHero: React.FC<TemplateHeroProps> = ({ onOpenDemo }) => {
         {/* CTAs */}
         <div className="t-hero-ctas">
           <button className="t-btn t-btn-dark" onClick={() => navigate(REGISTER_PATH)}>
-            Start {PLAN.trialDays}-day free trial
+            Start free
             <ArrowRight size={18} className="t-arrow" aria-hidden="true" />
           </button>
           <button className="t-btn t-btn-outline" onClick={onOpenDemo}>

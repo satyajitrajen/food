@@ -100,6 +100,9 @@ func (s *Server) handleRegisterOrg(w http.ResponseWriter, r *http.Request) {
 	if res.Plan != nil {
 		trialDays = res.Plan.TrialDays
 	}
+	if s.Store.Free.On(time.Now()) {
+		trialDays = -1
+	}
 	if sender.Enabled() {
 		if vt, verr := s.Store.CreateAccountToken(r.Context(), res.Account.ID, store.TokenVerify, accountTokenTTL); verr == nil {
 			go func() {
@@ -325,8 +328,14 @@ func (s *Server) handleSaaSOrg(w http.ResponseWriter, r *http.Request) {
 		httpx.ErrorJSON(w, r, err)
 		return
 	}
+	freeNow := s.Store.OnFreeOffer(org, sub, time.Now())
+	var freeUntil *time.Time
+	if freeNow {
+		freeUntil = s.Store.Free.End()
+	}
 	httpx.JSON(w, http.StatusOK, models.OrgDetail{
 		Org: *org, Subscription: sub, Outlets: outlets,
+		FreeNow: freeNow, FreeUntil: freeUntil,
 		Staff: staff, Invoices: invoices, Events: events,
 	}.WithEmptyLists())
 }

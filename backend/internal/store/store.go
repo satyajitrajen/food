@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"foodpos/backend/internal/free"
 	"time"
 
 	_ "time/tzdata" // outlet timezones resolve on minimal images too
@@ -16,6 +17,8 @@ import (
 
 type Store struct {
 	DB *sql.DB
+	// Free is the offer period in which no organization needs a plan.
+	Free free.Period
 }
 
 func New(db *sql.DB) *Store { return &Store{DB: db} }

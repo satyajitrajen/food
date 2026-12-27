@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"foodpos/backend/internal/free"
 	"os"
 	"strconv"
 )
@@ -50,12 +51,18 @@ type Config struct {
 	// are accepted, and the auto-renewable product that buys the org's plan.
 	AppleBundleID  string
 	AppleProductID string
+
+	// Free is the offer period from FOODPOS_FREE_UNTIL (see package free);
+	// FreeErr is set when the value is not valid.
+	Free    free.Period
+	FreeErr error
 }
 
 // DevJWTSecret is the built-in secret; accepted only when Dev is on.
 const DevJWTSecret = "dev-secret-change-me"
 
 func Load() Config {
+	offer, offerErr := free.Parse(os.Getenv("FOODPOS_FREE_UNTIL"))
 	envName := env("FOODPOS_ENV", "development")
 	dev := os.Getenv("FOODPOS_DEV") == "1" && envName != "production"
 	jwtSecret := os.Getenv("FOODPOS_JWT_SECRET")
@@ -91,12 +98,17 @@ func Load() Config {
 
 		AppleBundleID:  env("FOODPOS_APPLE_BUNDLE_ID", "com.nexory.hishobkr"),
 		AppleProductID: env("FOODPOS_APPLE_PRODUCT_ID", "com.nexory.hishobkr.pro.yearly"),
+		Free:           offer,
+		FreeErr:        offerErr,
 	}
 }
 
 // Validate rejects configurations that are unsafe to boot: outside explicit
 // dev mode (FOODPOS_DEV=1) the JWT secret must be set and not the dev default.
 func (c Config) Validate() error {
+	if c.FreeErr != nil {
+		return fmt.Errorf("FOODPOS_FREE_UNTIL: %w", c.FreeErr)
+	}
 	if c.Dev {
 		return nil
 	}

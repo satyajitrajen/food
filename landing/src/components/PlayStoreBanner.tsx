@@ -1,7 +1,7 @@
 import React from 'react';
 import { Tablet, Monitor, Printer, Globe, ArrowRight } from 'lucide-react';
 import { useRouter } from '../router';
-import { PLAN, REGISTER_PATH } from '../data/plan';
+import { REGISTER_PATH } from '../data/plan';
 
 interface PlayStoreBannerProps {
   onOpenDemo: () => void;
@@ -36,7 +36,7 @@ export const PlayStoreBanner: React.FC<PlayStoreBannerProps> = ({ onOpenDemo }) 
 
               <div className="playstore-badges">
                 <button type="button" className="t-btn t-btn-light" onClick={() => navigate(REGISTER_PATH)}>
-                  Start {PLAN.trialDays}-day free trial
+                  Start free
                   <ArrowRight size={18} aria-hidden="true" />
                 </button>
                 <button type="button" className="badge-button" onClick={onOpenDemo}>

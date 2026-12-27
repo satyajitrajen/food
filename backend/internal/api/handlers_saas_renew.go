@@ -5,6 +5,7 @@ package api
 // subscription_id + key_id; lifecycle transitions arrive via webhooks.
 
 import (
+	"foodpos/backend/internal/free"
 	"net/http"
 	"time"
 
@@ -27,6 +28,10 @@ func (s *Server) handleOwnerStartSubscription(w http.ResponseWriter, r *http.Req
 	c, ok := claimsFrom(r)
 	if !ok {
 		httpx.ErrorJSON(w, r, httpx.ErrUnauthorized)
+		return
+	}
+	if s.Store.Free.On(time.Now()) {
+		httpx.ErrorJSON(w, r, httpx.NewError(409, "free_now", free.Message))
 		return
 	}
 	gw := s.razorpayGateway()
@@ -138,7 +143,7 @@ func (s *Server) handleSubscriptionAppStatus(w http.ResponseWriter, r *http.Requ
 			firstCharge = sub.TrialEndsAt
 		}
 	}
-	httpx.JSON(w, http.StatusOK, models.SubscriptionAppStatus{
+	out := models.SubscriptionAppStatus{
 		PlanCode:      plan.Code,
 		PlanName:      plan.Name,
 		Status:        sub.Status,
@@ -148,7 +153,18 @@ func (s *Server) handleSubscriptionAppStatus(w http.ResponseWriter, r *http.Requ
 		TrialEndsAt:   sub.TrialEndsAt,
 		TrialDaysLeft: trialDaysLeft,
 		FirstChargeAt: firstCharge,
-	})
+	}
+	paid := sub.Status == models.SubActive && sub.CurrentPeriodEnd != nil && sub.CurrentPeriodEnd.After(time.Now())
+	if s.Store.Free.On(time.Now()) && !paid && sub.Status != models.SubSuspended {
+		// No countdown while the offer is open; a trial countdown once it has an end.
+		out.PlanName, out.PricePaise, out.PeriodEnd = "Free now", 0, nil
+		out.Status, out.TrialEndsAt, out.TrialDaysLeft, out.FirstChargeAt = models.SubActive, nil, 0, nil
+		if end := s.Store.Free.End(); end != nil {
+			out.Status, out.TrialEndsAt = models.SubTrial, end
+			out.TrialDaysLeft = int(time.Until(*end).Hours()/24) + 1
+		}
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
 
 // handleOwnerManualOrder creates a one-cycle Razorpay order for the org's
@@ -158,6 +174,10 @@ func (s *Server) handleOwnerManualOrder(w http.ResponseWriter, r *http.Request) 
 	c, ok := claimsFrom(r)
 	if !ok {
 		httpx.ErrorJSON(w, r, httpx.ErrUnauthorized)
+		return
+	}
+	if s.Store.Free.On(time.Now()) {
+		httpx.ErrorJSON(w, r, httpx.NewError(409, "free_now", free.Message))
 		return
 	}
 	gw := s.razorpayGateway()

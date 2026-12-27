@@ -103,7 +103,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenDemo }) => {
             Book a demo
           </button>
           <button type="button" onClick={startTrial} className="t-nav-cta">
-            <span>Start free trial</span>
+            <span>Start free</span>
             <ArrowRight size={16} className="t-arrow" aria-hidden="true" />
           </button>
           <button
@@ -133,7 +133,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onOpenDemo }) => {
         </ul>
         <div className="t-mobile-actions">
           <button type="button" onClick={startTrial} className="t-btn t-btn-dark">
-            Start 7-day free trial
+            Start free
             <ArrowRight size={18} className="t-arrow" aria-hidden="true" />
           </button>
           <button type="button" onClick={openDemo} className="t-btn t-btn-outline">

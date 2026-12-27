@@ -136,7 +136,7 @@ const BENEFITS_RIGHT = [
 const STEPS = [
   {
     title: 'Set Up Your Restaurant',
-    text: `Create your restaurant from the web or the app and start a ${PLAN.trialDays}-day free trial. No card needed. Add your GSTIN, tax rate, UPI ID and outlet details once.`,
+    text: `Create your restaurant from the web or the app and start free. No card needed. Add your GSTIN, tax rate, UPI ID and outlet details once.`,
     points: ['Owner console on the web', 'Up to 5 outlets on one account', 'GST (CGST/SGST) on every bill'],
     img: '/images/app/more.webp',
     alt: 'Hishobkr restaurant operations screen',
@@ -194,7 +194,7 @@ const Hero: React.FC<{ onOpenDemo: () => void }> = ({ onOpenDemo }) => {
         </p>
         <div className="h-hero-cta">
           <button type="button" className="h-btn" onClick={() => navigate(REGISTER_PATH)}>
-            Start {PLAN.trialDays}-day free trial <ArrowRight size={16} aria-hidden="true" />
+            Start free <ArrowRight size={16} aria-hidden="true" />
           </button>
           <button type="button" className="h-btn is-ghost" onClick={onOpenDemo}>Book a demo</button>
         </div>
@@ -324,8 +324,8 @@ const CtaBand: React.FC = () => {
           <Eyebrow>Get started</Eyebrow>
           <h2>Start Billing Smarter Today</h2>
           <p>
-            Try every feature free for {PLAN.trialDays} days. Then {PLAN.priceLabel}/{PLAN.period} for up to{' '}
-            {PLAN.maxOutlets} outlets and {PLAN.maxStaff} staff.
+            Every feature is free right now, for up to {PLAN.maxOutlets} outlets and {PLAN.maxStaff} staff. We will
+            tell you at least {PLAN.noticeDays} days before that changes.
           </p>
           <div className="h-cta-cards">
             <a className="h-cta-card" href={PLAY_STORE_URL} target="_blank" rel="noopener noreferrer">
@@ -345,7 +345,7 @@ const CtaBand: React.FC = () => {
             </a>
             <button type="button" className="h-cta-card is-solid" onClick={() => navigate(REGISTER_PATH)}>
               <span className="h-cta-card-icon"><ArrowRight size={20} aria-hidden="true" /></span>
-              <strong>Free {PLAN.trialDays}-day trial</strong>
+              <strong>Start free</strong>
               <small>No card needed</small>
             </button>
           </div>

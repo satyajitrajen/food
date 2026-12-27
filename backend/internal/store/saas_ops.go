@@ -181,6 +181,9 @@ func (s *Store) CancelOrgNow(ctx context.Context, orgID, actor, reason string) e
 // grace suspends. Every transition is audited via org_events. Reminder e-mails
 // are hook points left to internal/mail (log-only today).
 func (s *Store) ApplyDueTransitions(ctx context.Context, now time.Time) (expired, pastDue, suspended int, err error) {
+	if s.Free.On(now) {
+		return 0, 0, 0, nil // nobody expires or is suspended for payment while the app is free
+	}
 	orgs, err := s.ListOrganizations(ctx, "")
 	if err != nil {
 		return 0, 0, 0, err
