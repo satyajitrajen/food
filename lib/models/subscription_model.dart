@@ -30,6 +30,10 @@ class SubscriptionStatus {
   });
 
   bool get isTrial => status == 'trial';
+
+  /// The free offer: the server sends a price of 0, and [trialEndsAt] once the
+  /// offer has an end date.
+  bool get isFree => priceRupees == 0;
   bool get trialAutoPayArmed => isTrial && autoRenewLive;
 
   /// A live (or being-authenticated) gateway mandate owns billing.

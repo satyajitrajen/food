@@ -204,7 +204,7 @@ class _OrgSetupScreenState extends State<OrgSetupScreen> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'New here? Start your 7-day free trial — no card needed.',
+                    'New here? Start free. No card needed.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: AppColors.textMuted, fontSize: 12),
                   ),

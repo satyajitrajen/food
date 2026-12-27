@@ -24,7 +24,7 @@ class _FakePosProvider extends PosProvider {
 }
 
 SubscriptionStatus _status(
-    {String subStatus = 'trial', String gatewayStatus = ''}) {
+    {String subStatus = 'trial', String gatewayStatus = '', double price = 1999}) {
   final trial = subStatus == 'trial';
   return SubscriptionStatus(
     planCode: 'pro',
@@ -32,7 +32,7 @@ SubscriptionStatus _status(
     status: subStatus,
     gatewayStatus: gatewayStatus,
     periodEnd: trial ? null : DateTime(2026, 9, 20),
-    priceRupees: 1999,
+    priceRupees: price,
     trialEndsAt: trial ? DateTime(2026, 9, 27) : null,
     trialDaysLeft: trial ? 7 : 0,
     firstChargeAt: trial ? DateTime(2026, 9, 27) : null,
@@ -50,6 +50,25 @@ Widget _wrap(PosProvider provider) =>
     );
 
 void main() {
+  testWidgets('free offer shows nothing to pay', (tester) async {
+    final provider = _FakePosProvider()
+      ..status = _status(subStatus: 'active', price: 0);
+    await tester.pumpWidget(_wrap(provider));
+    expect(find.textContaining('free right now'), findsOneWidget);
+    expect(find.textContaining('Enable auto'), findsNothing);
+    expect(find.text('Pay one cycle now'), findsNothing);
+  });
+
+  testWidgets('free offer with an end date shows the date and can stop an old renewal',
+      (tester) async {
+    final provider = _FakePosProvider()
+      ..status = _status(gatewayStatus: 'active', price: 0);
+    await tester.pumpWidget(_wrap(provider));
+    expect(find.textContaining('free until 27 Sep 2026'), findsOneWidget);
+    expect(find.text('Cancel auto-renew'), findsOneWidget);
+    expect(find.text('Pay one cycle now'), findsNothing);
+  });
+
   testWidgets('shows plan, status and both payment actions when auto-renew is off',
       (tester) async {
     final provider = _FakePosProvider()..status = _status();

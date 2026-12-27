@@ -1,16 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../core/api/api_client.dart';
-import '../../core/payments/billing_policy.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/subscription_model.dart';
 import '../../providers/pos_provider.dart';
 import 'pin_login_screen.dart';
 
 /// Self-service SaaS onboarding: creates the organization + owner account +
-/// 7-day Pro trial + first outlet + admin staff (POST /api/v1/auth/register),
+/// Pro access + first outlet + admin staff (POST /api/v1/auth/register),
 /// shows the org code and one-time owner PIN, and sets up this terminal
 /// separately so a connection failure can't replay registration.
 class OrgRegistrationScreen extends StatefulWidget {
@@ -190,10 +188,7 @@ class _OrgRegistrationScreenState extends State<OrgRegistrationScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            inAppBillingAllowed
-                ? 'Start your 7-day free trial on Pro — no card needed.\n'
-                      'Authorize auto-pay anytime during the trial; the first charge happens on day 8.'
-                : 'Start your 7-day free trial on Pro — no card needed.',
+            'Start free with every feature. No card needed.',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: AppColors.textMuted,
@@ -312,7 +307,7 @@ class _OrgRegistrationScreenState extends State<OrgRegistrationScreen> {
                       ),
                     )
                   : const Text(
-                      'Start 7-day free trial',
+                      'Start free',
                       style: TextStyle(
                         fontWeight: FontWeight.w800,
                         fontSize: 16,
@@ -352,9 +347,6 @@ class _OrgRegistrationScreenState extends State<OrgRegistrationScreen> {
   }
 
   Widget _success(RegisterOrgResult result) {
-    final trialText = result.trialEndsAt == null
-        ? '7-day free trial is live'
-        : 'Free trial until ${DateFormat('dd MMM yyyy').format(result.trialEndsAt!.toLocal())}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -367,7 +359,7 @@ class _OrgRegistrationScreenState extends State<OrgRegistrationScreen> {
         ),
         const SizedBox(height: 6),
         Text(
-          '${result.orgName} · $trialText.\n'
+          '${result.orgName} is ready to use, with nothing to pay now.\n'
           '${_deviceReady ? 'This device is set up.' : 'You do not need to register again.'}',
           textAlign: TextAlign.center,
           style: const TextStyle(

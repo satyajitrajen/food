@@ -1012,7 +1012,7 @@ class PosProvider extends ChangeNotifier {
   }
 
   /// Self-service organization onboarding (SaaS): creates the org + owner
-  /// account + 7-day Pro trial + first outlet + admin staff via
+  /// account + Pro access + first outlet + admin staff via
   /// POST /api/v1/auth/register. [bootstrapOrg] is a separate, retryable
   /// device setup step; it must never replay registration.
   /// Returns the org code + one-time admin PIN for the success screen.

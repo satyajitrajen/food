@@ -56,7 +56,7 @@ void main() {
         child: const MaterialApp(home: OrgRegistrationScreen()),
       ),
     );
-    final submit = find.text('Start 7-day free trial');
+    final submit = find.text('Start free');
     await tester.ensureVisible(submit);
     await tester.tap(submit);
     await tester.pumpAndSettle();

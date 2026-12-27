@@ -93,6 +93,8 @@ class _SubscriptionCardBodyState extends State<SubscriptionCardBody>
         ? trialEndText
         : DateFormat('dd MMM yyyy').format(status.firstChargeAt!.toLocal());
 
+    if (status.isFree) return _freeOffer(provider, status, trialEndText);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -262,6 +264,32 @@ class _SubscriptionCardBodyState extends State<SubscriptionCardBody>
   Future<void> _open(String url) =>
       launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
 
+  /// The free offer: nothing to buy. An auto-renewal started earlier can still
+  /// be stopped from here.
+  Widget _freeOffer(
+      PosProvider provider, SubscriptionStatus status, String? endText) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _notice(endText == null
+            ? 'Hishobkr is free right now, with every feature. There is nothing '
+                'to pay, and we will tell you at least 30 days before this changes.'
+            : 'Hishobkr is free until $endText. After that, choose a plan to '
+                'keep billing.'),
+        _row('Plan', status.planName),
+        if (status.autoRenewLive) ...[
+          _row('Auto-renew', 'On'),
+          if (inAppBillingAllowed) _actions(provider, status),
+          if (appleBillingEnabled)
+            TextButton(
+              onPressed: () => _open(appleManageSubscriptionsUrl),
+              child: const Text('Manage subscription'),
+            ),
+        ],
+      ],
+    );
+  }
+
   Widget _trialBanner(
       SubscriptionStatus status, String? trialEndText, String? firstChargeText) {
     final days = status.trialDaysLeft;
@@ -273,6 +301,10 @@ class _SubscriptionCardBodyState extends State<SubscriptionCardBody>
             '${firstChargeText != null ? ', first charge $firstChargeText' : ''}. Auto-pay is on.'
         : 'Free trial${days > 0 ? ' — $days day${days == 1 ? '' : 's'} left' : ''}'
             '${trialEndText != null ? ' (ends $trialEndText)' : ''}. Enable auto-pay now — first charge happens automatically.';
+    return _notice(message);
+  }
+
+  Widget _notice(String message) {
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

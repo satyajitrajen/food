@@ -56,8 +56,8 @@ class LicenseBanner extends StatelessWidget {
           verified: false);
     }
 
-    // Soft nudge during the 7-day free trial: only when ≤3 days remain and
-    // auto-pay is not armed, so owners are not surprised on day 8.
+    // Soft nudge during the free trial: only when ≤3 days remain and
+    // auto-pay is not armed, so owners are not surprised when it ends.
     final card = provider.subscriptionStatus;
     final trialLeft = provider.trialDaysLeft;
     final showTrialNudge = canRenewHere &&
@@ -72,7 +72,9 @@ class LicenseBanner extends StatelessWidget {
     if (showTrialNudge) {
       return _banner(
           child,
-          'Free trial ends in $trialLeft day${trialLeft == 1 ? '' : 's'} — '
+          card?.isFree ?? false
+              ? 'Free use ends in $trialLeft day${trialLeft == 1 ? '' : 's'}. After that, choose a plan in Settings → Subscription.'
+              : 'Free trial ends in $trialLeft day${trialLeft == 1 ? '' : 's'} — '
           '${appleBillingEnabled ? 'subscribe' : 'enable auto-pay'} in Settings → Subscription.',
           warn: false,
           verified: false);
